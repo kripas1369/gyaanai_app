@@ -49,12 +49,17 @@ class GyaanAiChatRepository {
     return id;
   }
 
-  Future<int> insertAssistantMessage(int sessionId, String content) async {
+  Future<int> insertAssistantMessage(
+    int sessionId,
+    String content, {
+    Map<String, dynamic>? metadata,
+  }) async {
     final id = await _db.insertChatMessage(
       sessionId: sessionId,
       role: 'assistant',
       content: content,
       createdAt: DateTime.now(),
+      metadata: metadata,
     );
     await touchSession(sessionId);
     return id;

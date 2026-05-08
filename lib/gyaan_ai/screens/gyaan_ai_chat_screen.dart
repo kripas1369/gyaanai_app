@@ -14,9 +14,12 @@ import 'package:intl/intl.dart';
 import '../data/subject_catalog.dart';
 import '../navigation/slide_route.dart';
 import '../providers/gyaan_ai_providers.dart';
+import '../services/curriculum_rag_service.dart';
 import '../services/hybrid_ai_service.dart'; // exports ChatHistoryMessage
 import '../services/gyaan_ai_system_prompt.dart';
+import '../services/progress_service.dart';
 import '../services/translation_service.dart';
+import '../services/voice_service.dart';
 import '../theme/gyaan_ai_theme.dart';
 import '../widgets/scaffold_with_banner.dart';
 
@@ -70,6 +73,12 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
   final Map<int, String> _nepaliByMessageId = {};
   final Set<int> _nepaliLoading = {};
   final Set<int> _nepaliFailed = {};
+
+  /// Voice (Nepali TTS + STT). Subscribed lazily on first interaction.
+  StreamSubscription<VoiceState>? _voiceStateSub;
+  bool _isListening = false;
+  bool _voiceInitTried = false;
+  int? _speakingMessageId;
 
   @override
   void initState() {
@@ -193,10 +202,83 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
     // Clear this session from cache when leaving to prevent stale context
     // This ensures next time this session is opened, it gets fresh context
     ref.read(gemmaOfflineProvider).clearSession(widget.sessionId);
+    _voiceStateSub?.cancel();
+    // Stop any in-flight TTS/STT so the next screen starts clean.
+    if (_voiceInitTried) {
+      final voice = ref.read(voiceServiceProvider);
+      voice.stopSpeaking();
+      voice.stopListening();
+    }
     _scroll.dispose();
     _input.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  Future<void> _ensureVoice() async {
+    if (_voiceInitTried) return;
+    _voiceInitTried = true;
+    final voice = ref.read(voiceServiceProvider);
+    await voice.initialize();
+    _voiceStateSub = voice.stateStream.listen((s) {
+      if (!mounted) return;
+      setState(() {
+        _isListening = s == VoiceState.listening;
+        if (s != VoiceState.speaking) _speakingMessageId = null;
+      });
+    });
+  }
+
+  Future<void> _toggleListening() async {
+    if (_thinking) return;
+    await _ensureVoice();
+    final voice = ref.read(voiceServiceProvider);
+    if (voice.isListening) {
+      await voice.stopListening();
+      return;
+    }
+    if (!voice.sttReady) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Microphone is not available. Check that the mic permission is granted '
+            'and a speech recognizer is installed.',
+          ),
+        ),
+      );
+      return;
+    }
+    final ok = await voice.startListening(
+      preferNepali: true,
+      onResult: (transcript, isFinal) {
+        if (!mounted) return;
+        setState(() {
+          _input.text = transcript;
+          _input.selection = TextSelection.fromPosition(
+            TextPosition(offset: _input.text.length),
+          );
+        });
+      },
+    );
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not start speech recognition.')),
+      );
+    }
+  }
+
+  Future<void> _speakMessage(_ChatLine line) async {
+    await _ensureVoice();
+    final voice = ref.read(voiceServiceProvider);
+    final id = line.dbId ?? line.createdAt.millisecondsSinceEpoch;
+    if (_speakingMessageId == id && voice.isSpeaking) {
+      await voice.stopSpeaking();
+      if (mounted) setState(() => _speakingMessageId = null);
+      return;
+    }
+    if (mounted) setState(() => _speakingMessageId = id);
+    await voice.speak(line.content);
   }
 
   Future<void> _load() async {
@@ -272,11 +354,33 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
     final repo = ref.read(gyaanAiChatRepoProvider);
     final hybridAi = ref.read(hybridAiProvider);
     final offlineSync = ref.read(offlineSyncProvider);
-    final system = buildGyaanAiSystemPrompt(
+    final progress = ref.read(progressServiceProvider);
+    final rag = ref.read(curriculumRagProvider);
+    final turnStart = DateTime.now();
+
+    // Curriculum RAG: retrieve top-3 grounding passages from the local
+    // corpus (NCF chapters) and prepend them to the system prompt. If
+    // no passages match, the chat falls back to plain generation.
+    RagResult ragResult = RagResult.empty();
+    try {
+      ragResult = await rag.retrieve(
+        userMessage: text,
+        grade: widget.grade > 0 ? widget.grade : null,
+        subject:
+            widget.subject.english == 'General' ? null : widget.subject.english,
+      );
+    } catch (e) {
+      debugPrint('ChatScreen: RAG retrieval failed: $e');
+    }
+
+    final baseSystem = buildGyaanAiSystemPrompt(
       grade: widget.grade,
       subjectEnglish: widget.subject.english,
       hasImage: imageToSend != null,
     );
+    final system = ragResult.isNotEmpty
+        ? '${ragResult.contextBlock}$baseSystem'
+        : baseSystem;
 
     final imagePath = imageToSend?.path;
     // Read image bytes BEFORE we null out _pendingImage in setState below.
@@ -366,6 +470,7 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
               content: assembled,
               createdAt: DateTime.now(),
               streaming: true,
+              citations: ragResult.citations,
             ),
           ];
         });
@@ -394,23 +499,54 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
           fullAnswer.contains('stalled') ||
           _stopRequested;
 
-      await repo.insertAssistantMessage(widget.sessionId, fullAnswer);
+      await repo.insertAssistantMessage(
+        widget.sessionId,
+        fullAnswer,
+        metadata: ragResult.isNotEmpty ? ragResult.toMessageMetadata() : null,
+      );
 
-      // Queue for sync if we were offline
-      if (_currentMode == AiMode.offline) {
-        await offlineSync.queueChatMessage(
-          sessionId: widget.sessionId,
-          role: 'user',
-          content: text,
-          createdAt: DateTime.now(),
-        );
-        await offlineSync.queueChatMessage(
-          sessionId: widget.sessionId,
-          role: 'assistant',
-          content: fullAnswer,
-          createdAt: DateTime.now(),
-        );
-      }
+      // Update local progress so the teacher dashboard reflects real usage.
+      final firstUserMsg = rows.isNotEmpty
+          ? (rows.firstWhere(
+                (r) => r['role'] == 'user',
+                orElse: () => {'content': text},
+              )['content'] as String)
+          : text;
+      final topicId = ProgressService.topicIdFromMessage(firstUserMsg);
+      await progress.recordTurn(
+        grade: widget.grade,
+        subject: widget.subject.english,
+        topicId: topicId,
+        userMessage: text,
+        assistantReply: fullAnswer,
+        turnDurationSeconds:
+            DateTime.now().difference(turnStart).inSeconds,
+      );
+
+      // Queue for sync — both turns get queued regardless of mode so the
+      // sync worker can flush them when Django is reachable. Online turns
+      // could be skipped, but queueing is cheap and lets the teacher
+      // dashboard backfill on the server later.
+      await offlineSync.queueChatMessage(
+        sessionId: widget.sessionId,
+        role: 'user',
+        content: text,
+        createdAt: DateTime.now(),
+      );
+      await offlineSync.queueChatMessage(
+        sessionId: widget.sessionId,
+        role: 'assistant',
+        content: fullAnswer,
+        createdAt: DateTime.now(),
+      );
+      await offlineSync.queueProgress(
+        grade: widget.grade,
+        subject: widget.subject.english,
+        topicId: topicId,
+        completionPercent: 0, // recomputed server-side from individual turns
+        timeSpentMinutes:
+            (DateTime.now().difference(turnStart).inSeconds / 60).ceil(),
+      );
 
       await _load();
 
@@ -633,10 +769,21 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
 
     try {
       final hybridAi = ref.read(hybridAiProvider);
-      final system = buildGyaanAiSystemPrompt(
+      final rag = ref.read(curriculumRagProvider);
+      final ragResult = await rag.retrieve(
+        userMessage: userLine.content,
+        grade: widget.grade > 0 ? widget.grade : null,
+        subject: widget.subject.english == 'General'
+            ? null
+            : widget.subject.english,
+      );
+      final baseSystem = buildGyaanAiSystemPrompt(
         grade: widget.grade,
         subjectEnglish: widget.subject.english,
       );
+      final system = ragResult.isNotEmpty
+          ? '${ragResult.contextBlock}$baseSystem'
+          : baseSystem;
 
       final rows = await repo.messagesForSession(widget.sessionId);
       if (!mounted) return;
@@ -680,6 +827,7 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
               content: assembled,
               createdAt: DateTime.now(),
               streaming: true,
+              citations: ragResult.citations,
             ),
           ];
         });
@@ -695,12 +843,17 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
               content: fullAnswer,
               createdAt: DateTime.now(),
               streaming: true,
+              citations: ragResult.citations,
             ),
           ];
         });
       }
 
-      await repo.insertAssistantMessage(widget.sessionId, fullAnswer);
+      await repo.insertAssistantMessage(
+        widget.sessionId,
+        fullAnswer,
+        metadata: ragResult.isNotEmpty ? ragResult.toMessageMetadata() : null,
+      );
       await _load();
     } catch (e) {
       if (!mounted) return;
@@ -776,6 +929,28 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
                   onTap: () {
                     Navigator.pop(c);
                     _regenerateResponse(line);
+                  },
+                ),
+              // Speak (TTS) for assistant messages.
+              if (line.role == 'assistant')
+                ListTile(
+                  leading: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: GyaanAiColors.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.volume_up_rounded,
+                      color: GyaanAiColors.primary,
+                    ),
+                  ),
+                  title: const Text('Read aloud'),
+                  subtitle: const Text('Speak in Nepali / English'),
+                  onTap: () {
+                    Navigator.pop(c);
+                    _speakMessage(line);
                   },
                 ),
               // Edit for user messages
@@ -912,14 +1087,27 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
     final baseStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
           color: GyaanAiColors.textPrimary,
         );
+    Widget wrap(Widget body) {
+      if (line.citations.isEmpty) return body;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          body,
+          const SizedBox(height: 10),
+          _CitationRow(citations: line.citations),
+        ],
+      );
+    }
     if (_answerLang == _AnswerLang.english || line.dbId == null) {
-      return _SafeMarkdown(data: line.content, style: baseStyle);
+      return wrap(_SafeMarkdown(data: line.content, style: baseStyle));
     }
     final id = line.dbId!;
     if (_nepaliByMessageId.containsKey(id)) {
-      return _SafeMarkdown(
-        data: _nepaliByMessageId[id]!,
-        style: baseStyle,
+      return wrap(
+        _SafeMarkdown(
+          data: _nepaliByMessageId[id]!,
+          style: baseStyle,
+        ),
       );
     }
     if (_nepaliLoading.contains(id)) {
@@ -952,21 +1140,23 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
       );
     }
     if (_nepaliFailed.contains(id)) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _SafeMarkdown(data: line.content, style: baseStyle),
-          const SizedBox(height: 8),
-          Text(
-            'Nepali view unavailable. Check connection or try again.',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: GyaanAiColors.textSecondary,
-                ),
-          ),
-        ],
+      return wrap(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _SafeMarkdown(data: line.content, style: baseStyle),
+            const SizedBox(height: 8),
+            Text(
+              'Nepali view unavailable. Check connection or try again.',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: GyaanAiColors.textSecondary,
+                  ),
+            ),
+          ],
+        ),
       );
     }
-    return _SafeMarkdown(data: line.content, style: baseStyle);
+    return wrap(_SafeMarkdown(data: line.content, style: baseStyle));
   }
 
   Widget _buildEmptyState(BuildContext context) {
@@ -1506,6 +1696,23 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
                         constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                       ),
                     ),
+                    // Mic — Nepali speech-to-text via the platform recognizer.
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: IconButton(
+                        onPressed: _thinking ? null : _toggleListening,
+                        icon: Icon(
+                          _isListening ? Icons.mic : Icons.mic_none_rounded,
+                          color: _isListening
+                              ? GyaanAiColors.error
+                              : GyaanAiColors.textHint,
+                        ),
+                        tooltip: _isListening
+                            ? 'Stop listening'
+                            : 'Speak in Nepali or English',
+                        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                      ),
+                    ),
                     Expanded(
                       child: TextField(
                         controller: _input,
@@ -1574,6 +1781,111 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
   }
 }
 
+/// Citation chip row rendered under any assistant message that was grounded
+/// in the on-device curriculum corpus. Tapping a chip opens a sheet with
+/// the source's full passage so the student can verify it themselves.
+class _CitationRow extends StatelessWidget {
+  const _CitationRow({required this.citations});
+  final List<RagCitation> citations;
+
+  void _showSheet(BuildContext context, RagCitation c) {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.menu_book_rounded,
+                    color: GyaanAiColors.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      c.shortLabel,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: GyaanAiColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                c.snippet,
+                style: const TextStyle(
+                  color: GyaanAiColors.textPrimary,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Class ${c.grade} · ${c.subject}',
+                style: TextStyle(
+                  color: GyaanAiColors.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(right: 4, top: 2),
+          child: Icon(
+            Icons.menu_book_rounded,
+            size: 13,
+            color: GyaanAiColors.primary.withValues(alpha: 0.85),
+          ),
+        ),
+        for (final c in citations)
+          GestureDetector(
+            onTap: () => _showSheet(context, c),
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 4,
+              ),
+              decoration: BoxDecoration(
+                color: GyaanAiColors.primary.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: GyaanAiColors.primary.withValues(alpha: 0.2),
+                ),
+              ),
+              child: Text(
+                c.shortLabel,
+                style: const TextStyle(
+                  color: GyaanAiColors.primary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _ChatLine {
   _ChatLine({
     required this.dbId,
@@ -1582,6 +1894,7 @@ class _ChatLine {
     required this.createdAt,
     this.streaming = false,
     this.imagePath,
+    this.citations = const [],
   });
 
   final int? dbId;
@@ -1590,6 +1903,7 @@ class _ChatLine {
   final DateTime createdAt;
   final bool streaming;
   final String? imagePath;
+  final List<RagCitation> citations;
 
   static _ChatLine fromDb(Map<String, Object?> m) {
     return _ChatLine(
@@ -1597,6 +1911,7 @@ class _ChatLine {
       role: m['role'] as String,
       content: m['content'] as String,
       createdAt: DateTime.parse(m['created_at'] as String),
+      citations: RagResult.citationsFromMetadataJson(m['metadata'] as String?),
     );
   }
 }

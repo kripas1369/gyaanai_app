@@ -155,13 +155,15 @@ class OfflineTaskSyncService {
   }
 
   /// Get pending task count
-  Future<int> getPendingCount() async {
-    // This would need a count query in LocalDbService
-    // For now, return 0 as placeholder
-    return 0;
+  Future<int> getPendingCount() {
+    return db.countPendingSyncTasks();
   }
 
-  /// Sync all pending tasks to Django
+  /// Sync all pending tasks to Django.
+  ///
+  /// Drains [sync_queue] in FIFO order: each row is POSTed to its endpoint
+  /// and deleted on success, or has its retry counter bumped on failure
+  /// (so it'll be skipped after [maxRetryCount] attempts).
   Future<SyncResult> syncAll() async {
     if (_isSyncing) {
       return SyncResult(success: false, message: 'Sync already in progress');
@@ -175,7 +177,6 @@ class OfflineTaskSyncService {
     final errors = <String>[];
 
     try {
-      // Check if we're online
       final isOnline = await _checkOnline();
       if (!isOnline) {
         _isSyncing = false;
@@ -183,14 +184,38 @@ class OfflineTaskSyncService {
         return SyncResult(success: false, message: 'No internet connection');
       }
 
-      // Get all pending tasks from sync_queue table
-      // Note: We'd need to add a method to LocalDbService to fetch sync_queue items
-      // For now, we'll use the existing enqueueSync pattern
+      final rows = await db.fetchPendingSyncTasks(limit: 200);
+      debugPrint('OfflineSync: Found ${rows.length} pending task(s)');
+
+      for (final row in rows) {
+        final id = row['id'] as int;
+        PendingSyncTask task;
+        try {
+          task = PendingSyncTask.fromDb(row);
+        } catch (e) {
+          // Malformed payload — drop so it doesn't block the queue.
+          debugPrint('OfflineSync: Dropping malformed task $id: $e');
+          await db.deleteSyncTask(id);
+          failed++;
+          errors.add('Malformed task $id');
+          continue;
+        }
+
+        final ok = await _syncTask(task);
+        if (ok) {
+          await db.deleteSyncTask(id);
+          synced++;
+        } else {
+          await db.bumpSyncRetry(id);
+          failed++;
+        }
+      }
 
       debugPrint('OfflineSync: Sync complete - $synced synced, $failed failed');
-
       _isSyncing = false;
-      _syncController.add(failed == 0 ? SyncStatus.complete : SyncStatus.partialError);
+      _syncController.add(
+        failed == 0 ? SyncStatus.complete : SyncStatus.partialError,
+      );
 
       return SyncResult(
         success: failed == 0,
@@ -206,9 +231,7 @@ class OfflineTaskSyncService {
     }
   }
 
-  /// Sync a single task to the server
-  /// Used by syncAll when processing pending tasks
-  // ignore: unused_element
+  /// Sync a single task to the server.
   Future<bool> _syncTask(PendingSyncTask task) async {
     final base = settings.effectiveDjangoBaseUrl;
     final endpoint = _getEndpointForType(task.type);

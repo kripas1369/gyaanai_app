@@ -50,5 +50,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>GyaanAi uses the microphone so students can ask questions in Nepali by voice.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>GyaanAi turns your spoken Nepali question into text so the offline AI can answer it.</string>
 </dict>
 </plist>

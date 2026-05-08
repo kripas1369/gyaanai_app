@@ -3,7 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../navigation/slide_route.dart';
 import '../providers/gyaan_ai_providers.dart';
+import '../screens/curriculum_library_screen.dart';
 import '../screens/gyaan_ai_settings_screen.dart';
+import '../screens/nepali_quality_test_screen.dart';
+import '../screens/teacher_dashboard_screen.dart';
 import '../theme/gyaan_ai_theme.dart';
 
 /// App bar avatar button — shows student initials, opens settings menu.
@@ -30,6 +33,18 @@ class GyaanAiAccountMenuButton extends ConsumerWidget {
           await Navigator.of(context).push(
             slideFromRight(const GyaanAiSettingsScreen()),
           );
+        } else if (value == 'teacher') {
+          await Navigator.of(context).push(
+            slideFromRight(const TeacherDashboardScreen()),
+          );
+        } else if (value == 'nepali_test') {
+          await Navigator.of(context).push(
+            slideFromRight(const NepaliQualityTestScreen()),
+          );
+        } else if (value == 'curriculum') {
+          await Navigator.of(context).push(
+            slideFromRight(const CurriculumLibraryScreen()),
+          );
         }
       },
       itemBuilder: (context) => [
@@ -40,6 +55,39 @@ class GyaanAiAccountMenuButton extends ConsumerWidget {
           child: _MenuHeader(initial: initial, name: name),
         ),
         const PopupMenuDivider(height: 1),
+        const PopupMenuItem(
+          value: 'teacher',
+          child: ListTile(
+            leading: Icon(Icons.groups_2_rounded, color: GyaanAiColors.primary),
+            title: Text('Teacher view', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text('Class progress & struggles', style: TextStyle(fontSize: 11)),
+            trailing: Icon(Icons.chevron_right_rounded, size: 18),
+            contentPadding: EdgeInsets.symmetric(horizontal: 12),
+            dense: true,
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'curriculum',
+          child: ListTile(
+            leading: Icon(Icons.menu_book_rounded, color: GyaanAiColors.primary),
+            title: Text('Curriculum library', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text('Indexed NCF chapters · RAG sources', style: TextStyle(fontSize: 11)),
+            trailing: Icon(Icons.chevron_right_rounded, size: 18),
+            contentPadding: EdgeInsets.symmetric(horizontal: 12),
+            dense: true,
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'nepali_test',
+          child: ListTile(
+            leading: Icon(Icons.science_outlined, color: GyaanAiColors.primary),
+            title: Text('Nepali quality test', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text('10-question on-device benchmark', style: TextStyle(fontSize: 11)),
+            trailing: Icon(Icons.chevron_right_rounded, size: 18),
+            contentPadding: EdgeInsets.symmetric(horizontal: 12),
+            dense: true,
+          ),
+        ),
         const PopupMenuItem(
           value: 'settings',
           child: ListTile(

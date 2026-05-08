@@ -1,0 +1,171 @@
+[
+  {
+    "source_id": "ncf-class9-math-algebra",
+    "source_title": "NCF Class 9 Mathematics",
+    "grade": 9,
+    "subject": "Mathematics",
+    "chapter": "Algebra",
+    "chunks": [
+      {
+        "page": "4.1",
+        "text": "A linear equation in one variable is an equation of the form ax + b = c, where a, b, and c are constants and a is not zero. To solve a linear equation, isolate the variable on one side: subtract or add the same value to both sides, then divide both sides by the coefficient of the variable. For example, to solve 2x + 5 = 13: subtract 5 from both sides to get 2x = 8, then divide both sides by 2 to get x = 4. Always check the answer by substituting back into the original equation."
+      },
+      {
+        "page": "4.2",
+        "text": "A quadratic equation has the standard form ax² + bx + c = 0 where a is not zero. The roots can be found by factoring, completing the square, or using the quadratic formula x = (-b ± √(b² - 4ac)) / (2a). The discriminant b² - 4ac tells you the nature of the roots: positive means two real roots, zero means one repeated root, negative means complex roots. For x² - 7x + 12 = 0, factor as (x - 3)(x - 4) = 0, giving x = 3 or x = 4."
+      },
+      {
+        "page": "4.3",
+        "text": "Algebraic identities are equations that hold true for all values of the variables. Important identities for Class 9: (a + b)² = a² + 2ab + b², (a - b)² = a² - 2ab + b², (a + b)(a - b) = a² - b², (a + b)³ = a³ + 3a²b + 3ab² + b³, and a³ + b³ = (a + b)(a² - ab + b²). Use these to simplify expressions and solve equations more efficiently than expanding by hand."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class9-math-geometry",
+    "source_title": "NCF Class 9 Mathematics",
+    "grade": 9,
+    "subject": "Mathematics",
+    "chapter": "Geometry",
+    "chunks": [
+      {
+        "page": "8.1",
+        "text": "Pythagoras theorem states that in a right-angled triangle, the square of the hypotenuse is equal to the sum of the squares of the other two sides: a² + b² = c², where c is the hypotenuse. Example: a ladder of length 5 m leans against a wall and the foot is 3 m from the base. Then the height it reaches on the wall is √(5² - 3²) = √16 = 4 m. The theorem is widely used in construction, navigation, and physics in Nepal."
+      },
+      {
+        "page": "8.2",
+        "text": "The sum of the interior angles of any triangle is always 180 degrees. Proof: draw a line through one vertex parallel to the opposite side; the alternate angles created are equal to the other two angles of the triangle, and the three angles together form a straight line, so they sum to 180°. This property is used to find unknown angles in any triangle and is the foundation of many geometric proofs."
+      },
+      {
+        "page": "8.3",
+        "text": "Two triangles are congruent if they have the same shape and size. The four congruence conditions are: SSS (three sides), SAS (two sides and the included angle), ASA (two angles and the included side), and RHS (right angle, hypotenuse, and one side, only for right-angled triangles). Congruent triangles have all corresponding angles and sides equal. This is used to prove geometric properties and to design symmetric structures."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class9-math-commercial",
+    "source_title": "NCF Class 9 Mathematics",
+    "grade": 9,
+    "subject": "Mathematics",
+    "chapter": "Commercial Math",
+    "chunks": [
+      {
+        "page": "11.1",
+        "text": "Profit and loss are calculated on the cost price (CP). Profit = SP - CP when SP > CP. Loss = CP - SP when SP < CP. Profit percent = (Profit / CP) × 100. Loss percent = (Loss / CP) × 100. To find SP given CP and profit percent: SP = CP × (1 + profit% / 100). Example: a shopkeeper marks a radio at Rs 4500, gives 10% discount, and still earns 25% profit. Selling price = 4500 × 0.9 = Rs 4050. Cost price = 4050 / 1.25 = Rs 3240."
+      },
+      {
+        "page": "11.2",
+        "text": "Value Added Tax (VAT) in Nepal is currently 13 percent. VAT is added to the selling price by the seller and paid by the buyer. If the listed price excludes VAT, the customer pays price × 1.13. If the listed price already includes VAT, the price without VAT is listed_price / 1.13. Example: an item priced at Rs 1130 inclusive of VAT actually costs Rs 1000 plus Rs 130 VAT. Always check whether a quoted price is VAT-inclusive."
+      },
+      {
+        "page": "11.3",
+        "text": "Simple interest is calculated as I = (P × R × T) / 100, where P is principal, R is the annual rate, and T is the time in years. Compound interest applies the rate to the new total each period: A = P × (1 + R/100)^T. The difference between compound and simple interest grows with time and rate. Banks in Nepal typically quote compound interest for fixed deposits and simple interest for short-term loans."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class9-science-physics",
+    "source_title": "NCF Class 9 Science",
+    "grade": 9,
+    "subject": "Science",
+    "chapter": "Physics — Force and Motion",
+    "chunks": [
+      {
+        "page": "3.1",
+        "text": "Newton's three laws of motion describe how forces affect bodies. First law: a body remains at rest or in uniform motion in a straight line unless acted on by an external force. Second law: the force on a body equals its mass times its acceleration, F = ma. Third law: for every action there is an equal and opposite reaction. Example in Nepal: when a porter pushes a doko uphill, the body and load require a force greater than the friction and gravitational pull along the slope."
+      },
+      {
+        "page": "3.2",
+        "text": "Velocity is the rate of change of displacement, measured in metres per second. Acceleration is the rate of change of velocity, measured in metres per second squared. Equations of motion for constant acceleration: v = u + at, s = ut + ½ at², v² = u² + 2as. Example: a bus starting from rest accelerates at 2 m/s² for 5 seconds. Final velocity = 0 + 2 × 5 = 10 m/s and distance = 0 + ½ × 2 × 25 = 25 m."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class9-science-biology",
+    "source_title": "NCF Class 9 Science",
+    "grade": 9,
+    "subject": "Science",
+    "chapter": "Biology — Plants",
+    "chunks": [
+      {
+        "page": "12.1",
+        "text": "Photosynthesis is the process by which green plants convert carbon dioxide and water into glucose and oxygen, using light energy and chlorophyll. The balanced chemical equation is 6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂, in the presence of light and chlorophyll. The glucose is stored as starch and used for energy. Photosynthesis happens in the chloroplasts of leaf cells. It is the basis of most food chains and produces the oxygen in the atmosphere."
+      },
+      {
+        "page": "12.2",
+        "text": "The light-dependent reactions of photosynthesis happen in the thylakoid membrane: chlorophyll absorbs sunlight and splits water molecules into hydrogen ions, electrons, and oxygen. The light-independent reactions, also called the Calvin cycle, happen in the stroma: CO₂ is fixed using ATP and NADPH from the light reactions to produce glucose. Factors affecting the rate include light intensity, CO₂ concentration, and temperature."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class9-science-chemistry",
+    "source_title": "NCF Class 9 Science",
+    "grade": 9,
+    "subject": "Science",
+    "chapter": "Chemistry — Acids, Bases, and Salts",
+    "chunks": [
+      {
+        "page": "7.1",
+        "text": "An acid is a substance that gives hydrogen ions (H⁺) when dissolved in water; it tastes sour and turns blue litmus red. Common acids: hydrochloric acid (HCl) in the stomach, citric acid in lemons, acetic acid in vinegar. A base gives hydroxide ions (OH⁻) in water; it tastes bitter and turns red litmus blue. Common bases: sodium hydroxide, ammonia, milk of magnesia. The pH scale measures acidity: pH below 7 is acidic, exactly 7 is neutral, and above 7 is basic."
+      },
+      {
+        "page": "7.2",
+        "text": "When an acid reacts with a base, it produces a salt and water. This is called a neutralization reaction: HCl + NaOH → NaCl + H₂O. Salts can be acidic, basic, or neutral depending on the parent acid and base. Common salts include sodium chloride (table salt) and calcium carbonate (limestone). In Nepal, the use of slaked lime in agriculture is an example of basic salt used to neutralize acidic soil."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class9-social",
+    "source_title": "NCF Class 9 Social Studies",
+    "grade": 9,
+    "subject": "Social Studies",
+    "chapter": "Geography of Nepal",
+    "chunks": [
+      {
+        "page": "2.1",
+        "text": "Nepal is divided into three geographical regions: the Himalayan region in the north, the Hilly region in the middle, and the Terai region in the south. The Himalayan region covers about 15 percent of the country's area, has elevations above 4877 metres, and includes Mount Everest, the world's highest peak. It is sparsely populated, cold, and home to communities like the Sherpa and Bhote."
+      },
+      {
+        "page": "2.2",
+        "text": "The Hilly region of Nepal lies between 610 m and 4877 m elevation, covers about 68 percent of the country, and includes the Kathmandu Valley, Pokhara Valley, and the Mahabharat range. Major rivers like the Karnali, Gandaki, and Koshi originate or flow through here. The climate is moderate, agriculture is terraced, and the region holds the largest share of Nepal's population."
+      },
+      {
+        "page": "2.3",
+        "text": "The Terai region is the flat southern plain bordering India, with elevations below 610 m and the most fertile soil in Nepal. It covers about 17 percent of the area but supports nearly half the country's population. Major crops include paddy, sugarcane, jute, and tobacco. The Narayani, Bagmati, and Koshi rivers irrigate the Terai. The region is hot in summer and cool in winter."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class9-english",
+    "source_title": "NCF Class 9 English",
+    "grade": 9,
+    "subject": "English",
+    "chapter": "Grammar — Voice",
+    "chunks": [
+      {
+        "page": "5.1",
+        "text": "A sentence is in the active voice when the subject performs the action: 'The teacher explains the lesson.' It is in the passive voice when the subject receives the action: 'The lesson is explained by the teacher.' To convert active to passive: move the object to the subject position, change the verb to its past participle with the appropriate form of 'be', and move the original subject to a 'by' phrase if needed. Use passive when the doer is unknown or unimportant."
+      },
+      {
+        "page": "5.2",
+        "text": "Reported speech, also called indirect speech, repeats what someone said without quoting them directly. Direct: She said, 'I am tired.' Reported: She said that she was tired. The verb tense usually shifts back one step (present to past, past to past perfect). Pronouns and time markers also change: 'today' becomes 'that day', 'tomorrow' becomes 'the next day'. Reported questions drop the question mark and use statement word order."
+      }
+    ]
+  },
+  {
+    "source_id": "ncf-class8-math",
+    "source_title": "NCF Class 8 Mathematics",
+    "grade": 8,
+    "subject": "Mathematics",
+    "chapter": "Number Theory",
+    "chunks": [
+      {
+        "page": "1.1",
+        "text": "The Highest Common Factor (HCF) of two numbers is the largest number that divides both exactly. The Least Common Multiple (LCM) is the smallest number that is a multiple of both. To find HCF, list prime factors and pick the smallest power of each common prime. To find LCM, pick the largest power of each prime in either factorization. Example: for 12 (2² × 3) and 18 (2 × 3²), HCF = 2 × 3 = 6 and LCM = 2² × 3² = 36. Useful identity: HCF × LCM = product of the two numbers."
+      },
+      {
+        "page": "1.2",
+        "text": "Percentage means 'per hundred'. To find x% of a number n, compute (x / 100) × n. Example: 25% of 40 is (25/100) × 40 = 10. To express one number as a percentage of another, divide and multiply by 100: 15 out of 60 is (15/60) × 100 = 25%. Percent change = (new - old) / old × 100. In Nepal, percentages are used in commercial calculations like discount, profit, VAT (13%), and bank interest."
+      }
+    ]
+  }
+]

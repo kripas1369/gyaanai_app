@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../constants/app_assets.dart';
 import '../navigation/slide_route.dart';
 import '../providers/gyaan_ai_providers.dart';
+import '../services/curriculum_index_service.dart';
 import '../services/gemma_offline_service.dart';
 import '../theme/gyaan_ai_theme.dart';
 import 'grade_selection_screen.dart';
@@ -25,6 +26,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
   String _status = 'Starting...';
   double _progress = 0.0;
   String? _error;
+  int _retryCount = 0;
 
   late final AnimationController _logoCtrl;
   late final AnimationController _contentCtrl;
@@ -94,22 +96,60 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
       final modelPath = await ModelManager.findModel();
       if (modelPath == null) {
+        // Truly missing — show download screen.
         _goToDownload();
         return;
       }
 
       _setStatus('Loading Gemma 4...', 0.55);
-      final success = await gemma.initialize(skipWarmup: true);
+      // Force-reload on retry so we don't reuse a half-broken native session.
+      final success =
+          await gemma.initialize(skipWarmup: true, forceReload: _retryCount > 0);
 
       if (success) {
+        _setStatus('Indexing Nepal curriculum...', 0.85);
+        await _seedCurriculumIfNeeded();
         _setStatus('Ready!', 1.0);
         await Future.delayed(const Duration(milliseconds: 350));
         _navigateToMain();
-      } else {
-        _goToDownload();
+        return;
+      }
+
+      // The file is present but LiteRT could not load it. Do NOT bounce
+      // the user to "Download AI Model" — there is nothing to download.
+      // Surface an error with a retry button + an explicit "re-download"
+      // escape hatch.
+      if (mounted) {
+        setState(() {
+          _error = gemma.lastError ??
+              'Could not load the AI model. The file is on disk but '
+                  'failed to initialize. Tap Retry, or re-download the model '
+                  'if the file may be corrupt.';
+        });
       }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  /// One-shot import of the bundled NCF curriculum on first launch. Adds the
+  /// chunks to the FTS5 index that powers RAG. Subsequent launches no-op.
+  Future<void> _seedCurriculumIfNeeded() async {
+    try {
+      final index = ref.read(curriculumIndexProvider);
+      final prefs = ref.read(sharedPrefsProvider);
+      await index.importBundledSeedIfNeeded(
+        shouldImport: () async =>
+            !(prefs.getBool(CurriculumIndexService.prefsKeySeedImportedV1) ??
+                false),
+        markImported: () async => prefs.setBool(
+          CurriculumIndexService.prefsKeySeedImportedV1,
+          true,
+        ),
+      );
+    } catch (e) {
+      // Seeding is best-effort; the app still works without curriculum RAG.
+      debugPrint('SplashScreen: seed import failed: $e');
     }
   }
 
@@ -133,8 +173,48 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
   }
 
   void _retry() {
-    setState(() { _error = null; _progress = 0; });
+    setState(() {
+      _error = null;
+      _progress = 0;
+      _retryCount += 1;
+    });
     _initializeApp();
+  }
+
+  /// Explicit user choice to wipe the on-disk model and re-download.
+  /// Only reachable from the error UI — the splash itself no longer
+  /// auto-bounces to download when the file is present but won't load.
+  Future<void> _redownloadModel() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Re-download model?'),
+        content: const Text(
+          'This will delete the current model file and download it again '
+          '(~2.4 GB). Use only if the file may be corrupt.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            child: const Text('Re-download'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(modelLoaderProvider).deleteModel();
+    } catch (e) {
+      debugPrint('Splash: deleteModel failed: $e');
+    }
+    if (mounted) _goToDownload();
   }
 
   @override
@@ -282,7 +362,11 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 40),
                     child: _error != null
-                        ? _ErrorCard(error: _error!, onRetry: _retry)
+                        ? _ErrorCard(
+                            error: _error!,
+                            onRetry: _retry,
+                            onRedownload: _redownloadModel,
+                          )
                         : _StatusBar(status: _status, progress: _progress),
                   ),
                 ),
@@ -420,9 +504,14 @@ class _StatusBar extends StatelessWidget {
 }
 
 class _ErrorCard extends StatelessWidget {
-  const _ErrorCard({required this.error, required this.onRetry});
+  const _ErrorCard({
+    required this.error,
+    required this.onRetry,
+    required this.onRedownload,
+  });
   final String error;
   final VoidCallback onRetry;
+  final VoidCallback onRedownload;
 
   @override
   Widget build(BuildContext context) {
@@ -438,27 +527,50 @@ class _ErrorCard extends StatelessWidget {
           const Icon(Icons.error_outline_rounded, color: Colors.white, size: 32),
           const SizedBox(height: 10),
           const Text(
-            'Could not initialize',
+            'Could not load the AI',
             style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15),
           ),
           const SizedBox(height: 6),
           Text(
             error,
             textAlign: TextAlign.center,
-            maxLines: 2,
+            maxLines: 3,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 12),
+            style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12),
           ),
           const SizedBox(height: 16),
-          ElevatedButton(
-            onPressed: onRetry,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: GyaanAiColors.primary,
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 10),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: onRetry,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: GyaanAiColors.primary,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: const Text(
+                'Retry',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
             ),
-            child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: TextButton(
+              onPressed: onRedownload,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white.withValues(alpha: 0.85),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+              child: const Text(
+                'Re-download model',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
           ),
         ],
       ),

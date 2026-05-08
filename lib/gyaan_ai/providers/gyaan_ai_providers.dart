@@ -6,11 +6,15 @@ import '../../data/services/api_service.dart';
 import '../../data/services/app_settings_service.dart';
 import '../../data/services/local_db_service.dart';
 import '../services/conversation_memory_manager.dart';
+import '../services/curriculum_index_service.dart';
+import '../services/curriculum_rag_service.dart';
 import '../services/gemma_offline_service.dart';
 import '../services/hybrid_ai_service.dart';
 import '../services/model_loader_service.dart';
 import '../services/offline_task_sync_service.dart';
+import '../services/progress_service.dart';
 import '../services/gyaan_ai_chat_repository.dart';
+import '../services/voice_service.dart';
 
 /// Injected in [main] via [ProviderScope.overrides].
 final localDbProvider = Provider<LocalDbService>((ref) {
@@ -82,6 +86,27 @@ final gemmaStatusProvider = StreamProvider<GemmaModelStatus>((ref) {
 
 final gyaanAiChatRepoProvider = Provider<GyaanAiChatRepository>(
   (ref) => GyaanAiChatRepository(ref.watch(localDbProvider)),
+);
+
+final progressServiceProvider = Provider<ProgressService>(
+  (ref) => ProgressService(ref.watch(localDbProvider)),
+);
+
+final voiceServiceProvider = Provider<VoiceService>((ref) {
+  final svc = VoiceService();
+  ref.onDispose(svc.dispose);
+  return svc;
+});
+
+/// On-device curriculum corpus + retrieval. The index is mirrored to
+/// [LocalDbService] (FTS5); the RAG service formats retrieved passages
+/// into a context block that gets prepended to the system prompt.
+final curriculumIndexProvider = Provider<CurriculumIndexService>(
+  (ref) => CurriculumIndexService(ref.watch(localDbProvider)),
+);
+
+final curriculumRagProvider = Provider<CurriculumRagService>(
+  (ref) => CurriculumRagService(ref.watch(curriculumIndexProvider)),
 );
 
 /// Conversation memory manager for intelligent context handling.

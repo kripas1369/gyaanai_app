@@ -15,7 +15,11 @@ import '../../data/services/app_settings_service.dart';
 /// Downloads from Django server (`/api/ai/model/download/`).
 class ModelLoaderService {
   static const String _modelFileName = 'gemma-4-E2B-it.litertlm';
-  static const String _prefKeyModelDownloaded = 'model_downloaded_v1';
+
+  /// Public so [ModelManager] can read the same flag — a model file is
+  /// only considered "complete" when this boolean is true, regardless of
+  /// its byte count. Set inside [downloadModel] after a successful rename.
+  static const String prefKeyModelDownloaded = 'model_downloaded_v1';
   static const String _prefKeyBytesDownloaded = 'model_bytes_downloaded';
   static const String _prefKeyModelUrl = 'model_download_url';
   static const String _prefKeyModelSize = 'model_expected_size';
@@ -125,7 +129,7 @@ class ModelLoaderService {
     if (!await file.exists()) return false;
 
     final length = await file.length();
-    final isComplete = _prefs.getBool(_prefKeyModelDownloaded) ?? false;
+    final isComplete = _prefs.getBool(prefKeyModelDownloaded) ?? false;
     return isComplete && length > _minValidSize;
   }
 
@@ -247,7 +251,7 @@ class ModelLoaderService {
       if (await finalFile.exists()) await finalFile.delete();
       await tempFile.rename(path);
 
-      await _prefs.setBool(_prefKeyModelDownloaded, true);
+      await _prefs.setBool(prefKeyModelDownloaded, true);
       await _prefs.remove(_prefKeyBytesDownloaded);
 
       yield ModelDownloadProgress(
@@ -275,7 +279,7 @@ class ModelLoaderService {
     final dir = Directory(p.dirname(path));
     if (!await dir.exists()) await dir.create(recursive: true);
 
-    await _prefs.setBool(_prefKeyModelDownloaded, true);
+    await _prefs.setBool(prefKeyModelDownloaded, true);
     debugPrint('ModelLoader: Asset copy complete at $path');
   }
 
@@ -288,7 +292,7 @@ class ModelLoaderService {
     final tempFile = File(tempPath);
     if (await tempFile.exists()) await tempFile.delete();
 
-    await _prefs.setBool(_prefKeyModelDownloaded, false);
+    await _prefs.setBool(prefKeyModelDownloaded, false);
     await _prefs.remove(_prefKeyBytesDownloaded);
   }
 

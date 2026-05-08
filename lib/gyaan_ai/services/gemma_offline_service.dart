@@ -9,6 +9,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'conversation_memory_manager.dart';
 import 'gyaan_ai_system_prompt.dart';
+import 'model_loader_service.dart';
+
+String _friendlyGemmaInitFailureMessage(Object error) {
+  final detail = error.toString();
+  if (detail.contains('_Unwind_Resume')) {
+    return 'This Android device/runtime cannot load the LiteRT-LM native library '
+        '(missing `_Unwind_Resume`). This is a device/OS compatibility issue — '
+        're-downloading the model will NOT help.\n\n'
+        'Fix options:\n'
+        '- Use a MediaPipe `.task` model on Android 10 (non-FFI path), or\n'
+        '- Run the app on a newer Android device.\n\n'
+        'Technical: $detail';
+  }
+  if (detail.contains('RTLD_GLOBAL') ||
+      detail.contains('libLiteRtLm') ||
+      detail.contains('libStreamProxy') ||
+      detail.contains('dlopen')) {
+    return 'The model file is on your phone, but LiteRT-LM native libraries failed to load '
+        '(an app build / packaging issue—not a missing download). '
+        'Run: flutter clean && flutter pub get && flutter run '
+        'so the APK includes the LiteRT .so files.\n\nTechnical: $detail';
+  }
+  return detail;
+}
 
 /// Represents a message in chat history for context building.
 class ChatHistoryMessage {
@@ -102,12 +126,16 @@ enum GemmaModelStatus {
 /// permission on Android 13+), app Support dir, then public Download paths.
 class ModelManager {
   static const String modelFileName = 'gemma-4-E2B-it.litertlm';
+  static const String bundledAssetPath = 'assets/models/gemma-4-E2B-it.litertlm';
 
   /// Reject tiny/corrupt side-loaded files (LiteRT may error with status 13).
   static const int minSideLoadedModelBytes = 800 * 1024 * 1024;
 
-  /// Same floor as [ModelLoaderService] — app download is only marked complete above this.
-  static const int minDownloadedModelBytes = 2000000000;
+  /// Sanity floor for the in-app download path — only used to catch
+  /// obviously-broken files (truncated to a few MB by a Wi-Fi drop). The
+  /// real "complete" signal is the [ModelLoaderService.prefKeyModelDownloaded]
+  /// boolean, which is set atomically after a successful download + rename.
+  static const int minDownloadedSanityBytes = 100 * 1024 * 1024;
 
   static const List<String> _externalPaths = [
     '/sdcard/Download/gemma-4-E2B-it.litertlm',
@@ -117,18 +145,72 @@ class ModelManager {
   ];
 
   /// Returns the model path if found, null otherwise.
+  ///
+  /// The Documents-dir check trusts [ModelLoaderService]'s
+  /// `prefKeyModelDownloaded` flag instead of guessing completeness from
+  /// file size — earlier versions used a 2 GB floor that falsely rejected
+  /// quantized E2B builds (~1.5–1.9 GB). A 100 MB sanity floor still
+  /// catches truncated junk.
+  ///
+  /// Auto-recovery: if the file is present and ≥ [minSideLoadedModelBytes]
+  /// (~838 MB) but the flag is missing — e.g. a manual adb push, a wiped
+  /// SharedPreferences, or migration from an older version — we promote
+  /// the flag to true and accept the file. Avoids forcing a re-download
+  /// of a file that's already on disk and clearly complete.
   static Future<String?> findModel() async {
+    // 0. If the app bundled a model in assets/, install it to Documents/models
+    // (one-time copy). Safe to call even when the asset isn't present.
+    await _installBundledModelIfPresent();
+
     // 1. Check app Documents dir (ModelLoaderService downloads here)
     try {
       final docsDir = await getApplicationDocumentsDirectory();
       final docsFile = File('${docsDir.path}/models/$modelFileName');
       if (await docsFile.exists()) {
         final len = await docsFile.length();
-        if (len >= minDownloadedModelBytes) {
-          debugPrint('ModelManager: Found model in Documents');
+        SharedPreferences? prefs;
+        var flag = false;
+        try {
+          prefs = await SharedPreferences.getInstance();
+          flag = prefs.getBool(ModelLoaderService.prefKeyModelDownloaded) ??
+              false;
+        } catch (e) {
+          debugPrint('ModelManager: prefs read failed: $e');
+        }
+
+        // Happy path — flag is set and file has at least the sanity floor.
+        if (flag && len >= minDownloadedSanityBytes) {
+          debugPrint(
+            'ModelManager: Found model in Documents (flag=true, $len bytes)',
+          );
           return docsFile.path;
         }
-        debugPrint('ModelManager: Documents model incomplete ($len bytes), ignoring');
+
+        // Recovery path — flag is missing but the file looks complete by
+        // size. Trust it and self-heal the flag so future launches take
+        // the happy path.
+        if (!flag && len >= minSideLoadedModelBytes) {
+          debugPrint(
+            'ModelManager: Documents model present but flag missing '
+            '($len bytes); auto-promoting flag.',
+          );
+          try {
+            await prefs?.setBool(
+              ModelLoaderService.prefKeyModelDownloaded,
+              true,
+            );
+          } catch (e) {
+            debugPrint('ModelManager: failed to write flag: $e');
+          }
+          return docsFile.path;
+        }
+
+        debugPrint(
+          'ModelManager: Documents model not ready '
+          '(flag=$flag, $len bytes); ignoring',
+        );
+      } else {
+        debugPrint('ModelManager: Documents model file does not exist');
       }
     } catch (e) {
       debugPrint('ModelManager: Error checking Documents: $e');
@@ -191,6 +273,37 @@ class ModelManager {
 
     debugPrint('ModelManager: Model not found');
     return null;
+  }
+
+  static Future<void> _installBundledModelIfPresent() async {
+    try {
+      final docsDir = await getApplicationDocumentsDirectory();
+      final outPath = '${docsDir.path}/models/$modelFileName';
+      final outFile = File(outPath);
+      if (await outFile.exists()) return;
+
+      // If asset is missing, this throws; we silently fall back to API download.
+      final data = await rootBundle.load(bundledAssetPath);
+      final bytes =
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+
+      final outDir = Directory('${docsDir.path}/models');
+      if (!await outDir.exists()) await outDir.create(recursive: true);
+
+      await outFile.writeAsBytes(bytes, flush: true);
+
+      // Mark as "downloaded" so the Documents-dir happy-path accepts it.
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(ModelLoaderService.prefKeyModelDownloaded, true);
+      } catch (_) {}
+
+      debugPrint(
+        'ModelManager: Installed bundled model asset to $outPath (${bytes.length} bytes)',
+      );
+    } catch (e) {
+      debugPrint('ModelManager: No bundled model asset installed: $e');
+    }
   }
 
   /// Returns path for storing a downloaded model in app storage.
@@ -390,11 +503,13 @@ List<PreferredBackend> _liteRtBackendsToTry({
 /// - Optimized prompt construction (primacy-recency pattern)
 /// - Intelligent truncation at sentence boundaries
 class GemmaOfflineService {
-  /// KV / context budget - REDUCED for 2GB RAM devices.
-  /// Google AI Edge Gallery uses ~512 for low-memory devices.
-  /// Higher values cause OOM crashes and LiteRT status 13 errors.
-  static const int _maxTokensLowRam = 768;   // For ≤3GB RAM (increased)
-  static const int _maxTokensHighRam = 1024; // For >3GB RAM (increased)
+  /// KV / context budget.
+  ///
+  /// For ~2GB RAM phones, large context windows slow prefill a lot and can
+  /// cause OOM / LiteRT errors. Keep this aggressive.
+  static const int _maxTokensVeryLowRam = 384; // ≤2GB
+  static const int _maxTokensLowRam = 512;     // >2GB and ≤3GB
+  static const int _maxTokensHighRam = 1024;   // >3GB
 
   /// Actual max tokens used - set during initialization based on device RAM.
   int _effectiveMaxTokens = _maxTokensLowRam;
@@ -417,8 +532,9 @@ class GemmaOfflineService {
   /// OPTIMIZATION: Prefill freeze is ~proportional to prompt length.
   /// 500 chars ≈ 0.5-1s prefill, 800 chars ≈ 1-2s, 1200 chars ≈ 2-3s
   /// on a 2GHz device. Keeping prompts minimal for Class 7 level.
-  static const int _maxPromptCharsLowRam = 650;
-  static const int _maxPromptCharsHighRam = 900;
+  static const int _maxPromptCharsVeryLowRam = 420; // ≤2GB
+  static const int _maxPromptCharsLowRam = 600;     // >2GB and ≤3GB
+  static const int _maxPromptCharsHighRam = 900;    // >3GB
   int _effectiveMaxPromptChars = _maxPromptCharsLowRam;
 
   /// Max output tokens — 1024 tokens ≈ 700-800 words, enough for full math solutions.
@@ -789,8 +905,11 @@ class GemmaOfflineService {
 
     // Set adaptive limits based on estimated RAM
     // OPTIMIZATION: Use smaller prompts even on high-RAM to reduce prefill freeze
-    if (_deviceRamGb <= 3.0) {
-      // Low RAM device: minimal settings
+    if (_deviceRamGb <= 2.0) {
+      _effectiveMaxTokens = _maxTokensVeryLowRam;
+      _effectiveMaxPromptChars = _maxPromptCharsVeryLowRam;
+      debugPrint('GemmaService: Using VERY-LOW-RAM settings (maxTokens=$_effectiveMaxTokens, maxPromptChars=$_effectiveMaxPromptChars)');
+    } else if (_deviceRamGb <= 3.0) {
       _effectiveMaxTokens = _maxTokensLowRam;
       _effectiveMaxPromptChars = _maxPromptCharsLowRam;
       debugPrint('GemmaService: Using LOW-RAM settings (maxTokens=$_effectiveMaxTokens, maxPromptChars=$_effectiveMaxPromptChars)');
@@ -854,6 +973,7 @@ class GemmaOfflineService {
 
       await FlutterGemma.installModel(
         modelType: ModelType.gemma4,
+        fileType: ModelFileType.litertlm,
       ).fromFile(path).install();
 
       final backends = _liteRtBackendsToTry(
@@ -914,7 +1034,7 @@ class GemmaOfflineService {
     } catch (e, st) {
       debugPrint('GemmaService: Initialization failed: $e');
       debugPrint('$st');
-      _lastError = e.toString();
+      _lastError = _friendlyGemmaInitFailureMessage(e);
       _status = GemmaModelStatus.error;
       _statusController.add(_status);
       return false;
