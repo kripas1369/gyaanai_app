@@ -295,6 +295,13 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
     // Clear other Gemma sessions to prevent context bleeding across grade/subject
     gemma.clearOtherSessions(widget.sessionId);
 
+    // Warm Gemma in the background while the user reads/types.
+    // initialize() is idempotent (returns immediately if already loaded),
+    // so this is a no-op on every chat after the first.
+    if (!gemma.isReady) {
+      unawaited(gemma.initialize(skipWarmup: true));
+    }
+
     final repo = ref.read(gyaanAiChatRepoProvider);
     final rows = await repo.messagesForSession(widget.sessionId);
     if (!mounted) return;
@@ -317,16 +324,21 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
 
   void _scrollToBottom({bool jump = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      final max = _scroll.position.maxScrollExtent;
-      if (jump) {
-        _scroll.jumpTo(max);
-      } else {
-        _scroll.animateTo(
-          max,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
+      if (!mounted) return;
+      try {
+        if (!_scroll.hasClients) return;
+        final max = _scroll.position.maxScrollExtent;
+        if (jump) {
+          _scroll.jumpTo(max);
+        } else {
+          _scroll.animateTo(
+            max,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          );
+        }
+      } catch (_) {
+        // Ignore rare races where the controller is disposed between frames.
       }
     });
   }

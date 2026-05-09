@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -27,11 +28,90 @@ String _friendlyGemmaInitFailureMessage(Object error) {
       detail.contains('libStreamProxy') ||
       detail.contains('dlopen')) {
     return 'The model file is on your phone, but LiteRT-LM native libraries failed to load '
-        '(an app build / packaging issue—not a missing download). '
-        'Run: flutter clean && flutter pub get && flutter run '
-        'so the APK includes the LiteRT .so files.\n\nTechnical: $detail';
+        '(this is NOT a missing model download).\n\n'
+        'Most common causes:\n'
+        '- You are running on an Android emulator (often x86/x86_64). LiteRT-LM ships arm64 libs, so it will fail on x86.\n'
+        '- Your device is 32-bit only (armeabi-v7a). LiteRT-LM in this app is packaged as arm64.\n'
+        '- The APK was installed in a way that did not extract JNI libs.\n\n'
+        'Fix:\n'
+        '- Run on a real ARM64 Android phone, or use an ARM64 emulator image.\n'
+        '- Then do: flutter clean && flutter pub get && flutter run\n\n'
+        'Technical: $detail';
   }
   return detail;
+}
+
+/// Preload LiteRT-LM native libraries from Dart so the basename `dlopen`
+/// inside flutter_gemma's `stream_proxy_load_global("libLiteRtLm.so")`
+/// finds an already-mapped handle and can promote it to RTLD_GLOBAL.
+///
+/// Why this is needed even though [GyaanAiApplication.kt] also preloads:
+/// some build/install paths leave the Application's `System.load` running on
+/// a different linker namespace than the one Dart's FFI thread sees, and on
+/// hot-reload the Application doesn't run again. Doing it from Dart here
+/// guarantees the libs are in the *current* isolate's namespace right before
+/// flutter_gemma asks for them.
+///
+/// The preload is best-effort. If a [DynamicLibrary.open] throws, we surface
+/// the message to `I/flutter` (so it shows up in `flutter run` output) and
+/// continue — flutter_gemma's own loader will surface the real error.
+Future<void>? _nativePreloadTask;
+const _nativeChannel = MethodChannel('gyaanai/native');
+Future<String?> _androidNativeLibraryDir() async {
+  if (!Platform.isAndroid) return null;
+  try {
+    final dir = await _nativeChannel.invokeMethod<String>('nativeLibraryDir');
+    return dir;
+  } catch (e) {
+    debugPrint('GemmaService: nativeLibraryDir channel failed: $e');
+    return null;
+  }
+}
+
+Future<void> _preloadLiteRtNativeLibraries() {
+  _nativePreloadTask ??= () async {
+    if (!Platform.isAndroid) return;
+
+    // Ask Android to preload via absolute paths early (best-effort).
+    try {
+      await _nativeChannel.invokeMethod('preloadLiteRt');
+    } catch (e) {
+      debugPrint('GemmaService: Android preloadLiteRt failed: $e');
+    }
+
+    // Order: deps first, then the main lib that depends on them.
+    const libs = [
+      'libc++_shared.so',
+      'libGemmaModelConstraintProvider.so',
+      'libStreamProxy.so',
+      'libLiteRtGpuAccelerator.so',
+      'libLiteRtOpenClAccelerator.so',
+      'libLiteRtTopKOpenClSampler.so',
+      'libLiteRtLm.so',
+    ];
+
+    // Try absolute-path opens first (most reliable on Android 10+), then basename.
+    final dir = await _androidNativeLibraryDir();
+    if (dir != null && dir.isNotEmpty) {
+      for (final name in libs) {
+        try {
+          DynamicLibrary.open('$dir/$name');
+          debugPrint('GemmaService: Dart-preloaded $name from $dir');
+        } catch (e) {
+          debugPrint('GemmaService: Dart-preload abs of $name failed: $e');
+        }
+      }
+    }
+    for (final name in libs) {
+      try {
+        DynamicLibrary.open(name);
+        debugPrint('GemmaService: Dart-preloaded $name (basename)');
+      } catch (e) {
+        debugPrint('GemmaService: Dart-preload basename of $name failed: $e');
+      }
+    }
+  }();
+  return _nativePreloadTask!;
 }
 
 /// Represents a message in chat history for context building.
@@ -126,7 +206,6 @@ enum GemmaModelStatus {
 /// permission on Android 13+), app Support dir, then public Download paths.
 class ModelManager {
   static const String modelFileName = 'gemma-4-E2B-it.litertlm';
-  static const String bundledAssetPath = 'assets/models/gemma-4-E2B-it.litertlm';
 
   /// Reject tiny/corrupt side-loaded files (LiteRT may error with status 13).
   static const int minSideLoadedModelBytes = 800 * 1024 * 1024;
@@ -158,10 +237,6 @@ class ModelManager {
   /// the flag to true and accept the file. Avoids forcing a re-download
   /// of a file that's already on disk and clearly complete.
   static Future<String?> findModel() async {
-    // 0. If the app bundled a model in assets/, install it to Documents/models
-    // (one-time copy). Safe to call even when the asset isn't present.
-    await _installBundledModelIfPresent();
-
     // 1. Check app Documents dir (ModelLoaderService downloads here)
     try {
       final docsDir = await getApplicationDocumentsDirectory();
@@ -273,37 +348,6 @@ class ModelManager {
 
     debugPrint('ModelManager: Model not found');
     return null;
-  }
-
-  static Future<void> _installBundledModelIfPresent() async {
-    try {
-      final docsDir = await getApplicationDocumentsDirectory();
-      final outPath = '${docsDir.path}/models/$modelFileName';
-      final outFile = File(outPath);
-      if (await outFile.exists()) return;
-
-      // If asset is missing, this throws; we silently fall back to API download.
-      final data = await rootBundle.load(bundledAssetPath);
-      final bytes =
-          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-
-      final outDir = Directory('${docsDir.path}/models');
-      if (!await outDir.exists()) await outDir.create(recursive: true);
-
-      await outFile.writeAsBytes(bytes, flush: true);
-
-      // Mark as "downloaded" so the Documents-dir happy-path accepts it.
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool(ModelLoaderService.prefKeyModelDownloaded, true);
-      } catch (_) {}
-
-      debugPrint(
-        'ModelManager: Installed bundled model asset to $outPath (${bytes.length} bytes)',
-      );
-    } catch (e) {
-      debugPrint('ModelManager: No bundled model asset installed: $e');
-    }
   }
 
   /// Returns path for storing a downloaded model in app storage.
@@ -968,6 +1012,12 @@ class GemmaOfflineService {
 
       _modelPath = path;
       debugPrint('GemmaService: Initializing with model at $path');
+
+      // Map LiteRT-LM .so files into the current isolate's linker namespace
+      // before flutter_gemma's FFI client tries the basename RTLD_GLOBAL
+      // dlopen. Without this, on some Android builds the call returns NULL
+      // even though Application.onCreate ran the same load from Kotlin.
+      await _preloadLiteRtNativeLibraries();
 
       await FlutterGemma.initialize();
 

@@ -26,7 +26,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
   String _status = 'Starting...';
   double _progress = 0.0;
   String? _error;
-  int _retryCount = 0;
 
   late final AnimationController _logoCtrl;
   late final AnimationController _contentCtrl;
@@ -86,8 +85,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
   Future<void> _initializeApp() async {
     try {
-      _setStatus('Checking AI model...', 0.2);
-      final gemma = ref.read(gemmaOfflineProvider);
+      _setStatus('Checking AI model...', 0.4);
 
       if (!GemmaOfflineService.platformSupported) {
         _goToDownload();
@@ -101,32 +99,19 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         return;
       }
 
-      _setStatus('Loading Gemma 4...', 0.55);
-      // Force-reload on retry so we don't reuse a half-broken native session.
-      final success =
-          await gemma.initialize(skipWarmup: true, forceReload: _retryCount > 0);
+      // Lazy load: do NOT call gemma.initialize() here. Loading the ~2.4GB
+      // LiteRT model on a 2GB-RAM device takes 15–30s and blocks the user
+      // from doing anything. hybrid_ai_service auto-initializes on the
+      // first chat message; until then the user can browse curriculum,
+      // pick subjects, view profile, etc.
+      _setStatus('Ready!', 1.0);
 
-      if (success) {
-        _setStatus('Indexing Nepal curriculum...', 0.85);
-        await _seedCurriculumIfNeeded();
-        _setStatus('Ready!', 1.0);
-        await Future.delayed(const Duration(milliseconds: 350));
-        _navigateToMain();
-        return;
-      }
+      // Curriculum FTS seeding is best-effort and only matters once the user
+      // is in chat. Run it in the background so it doesn't block navigation.
+      unawaited(_seedCurriculumIfNeeded());
 
-      // The file is present but LiteRT could not load it. Do NOT bounce
-      // the user to "Download AI Model" — there is nothing to download.
-      // Surface an error with a retry button + an explicit "re-download"
-      // escape hatch.
-      if (mounted) {
-        setState(() {
-          _error = gemma.lastError ??
-              'Could not load the AI model. The file is on disk but '
-                  'failed to initialize. Tap Retry, or re-download the model '
-                  'if the file may be corrupt.';
-        });
-      }
+      await Future.delayed(const Duration(milliseconds: 200));
+      _navigateToMain();
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     }
@@ -176,7 +161,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     setState(() {
       _error = null;
       _progress = 0;
-      _retryCount += 1;
     });
     _initializeApp();
   }
