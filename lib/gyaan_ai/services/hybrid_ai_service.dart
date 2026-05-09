@@ -267,8 +267,12 @@ class HybridAiService {
     }
 
     // Optimistic online-first: avoids waiting on `/api/ai/health/` per message.
-    // If online fails quickly, we transparently fall back to offline.
+    // If online fails quickly — or returns 200 with an empty SSE (no tokens) —
+    // we transparently fall back to offline. Without the empty-stream case,
+    // the first question often "loads then stops" while Gemma initializes in the
+    // background; the second question works once [isReady] is true.
     var producedAnyToken = false;
+    var ranOfflineFallback = false;
     try {
       await for (final acc in _runOnlineInference(
         grade: grade,
@@ -280,11 +284,14 @@ class HybridAiService {
         producedAnyToken = true;
         yield acc;
       }
-      _lastMode = AiMode.online;
+      if (producedAnyToken) {
+        _lastMode = AiMode.online;
+      }
     } catch (e) {
       debugPrint('HybridAiService: Online stream failed, falling back: $e');
       // If we got nothing from online, fall back immediately.
       if (!producedAnyToken) {
+        ranOfflineFallback = true;
         yield* _runOfflineOrUnavailable(
           grade: grade,
           subjectEnglish: subjectEnglish,
@@ -297,11 +304,21 @@ class HybridAiService {
         // If we already streamed part of an answer, don't switch mid-message.
         yield '\n\n(Connectivity issue while streaming. Please try again.)';
       }
-    } finally {
-      // Opportunistically refresh mode in the background for the next request.
-      // (Do not await — keeps current request snappy.)
-      unawaited(getCurrentMode());
     }
+
+    if (!producedAnyToken && !ranOfflineFallback) {
+      yield* _runOfflineOrUnavailable(
+        grade: grade,
+        subjectEnglish: subjectEnglish,
+        userMessage: userMessage,
+        systemPrompt: systemPrompt,
+        sessionId: sessionId,
+        history: history,
+      );
+    }
+
+    // Opportunistically refresh mode in the background for the next request.
+    unawaited(getCurrentMode());
   }
 
   Stream<String> _runOfflineInference({

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -39,79 +38,6 @@ String _friendlyGemmaInitFailureMessage(Object error) {
         'Technical: $detail';
   }
   return detail;
-}
-
-/// Preload LiteRT-LM native libraries from Dart so the basename `dlopen`
-/// inside flutter_gemma's `stream_proxy_load_global("libLiteRtLm.so")`
-/// finds an already-mapped handle and can promote it to RTLD_GLOBAL.
-///
-/// Why this is needed even though [GyaanAiApplication.kt] also preloads:
-/// some build/install paths leave the Application's `System.load` running on
-/// a different linker namespace than the one Dart's FFI thread sees, and on
-/// hot-reload the Application doesn't run again. Doing it from Dart here
-/// guarantees the libs are in the *current* isolate's namespace right before
-/// flutter_gemma asks for them.
-///
-/// The preload is best-effort. If a [DynamicLibrary.open] throws, we surface
-/// the message to `I/flutter` (so it shows up in `flutter run` output) and
-/// continue — flutter_gemma's own loader will surface the real error.
-Future<void>? _nativePreloadTask;
-const _nativeChannel = MethodChannel('gyaanai/native');
-Future<String?> _androidNativeLibraryDir() async {
-  if (!Platform.isAndroid) return null;
-  try {
-    final dir = await _nativeChannel.invokeMethod<String>('nativeLibraryDir');
-    return dir;
-  } catch (e) {
-    debugPrint('GemmaService: nativeLibraryDir channel failed: $e');
-    return null;
-  }
-}
-
-Future<void> _preloadLiteRtNativeLibraries() {
-  _nativePreloadTask ??= () async {
-    if (!Platform.isAndroid) return;
-
-    // Ask Android to preload via absolute paths early (best-effort).
-    try {
-      await _nativeChannel.invokeMethod('preloadLiteRt');
-    } catch (e) {
-      debugPrint('GemmaService: Android preloadLiteRt failed: $e');
-    }
-
-    // Order: deps first, then the main lib that depends on them.
-    const libs = [
-      'libc++_shared.so',
-      'libGemmaModelConstraintProvider.so',
-      'libStreamProxy.so',
-      'libLiteRtGpuAccelerator.so',
-      'libLiteRtOpenClAccelerator.so',
-      'libLiteRtTopKOpenClSampler.so',
-      'libLiteRtLm.so',
-    ];
-
-    // Try absolute-path opens first (most reliable on Android 10+), then basename.
-    final dir = await _androidNativeLibraryDir();
-    if (dir != null && dir.isNotEmpty) {
-      for (final name in libs) {
-        try {
-          DynamicLibrary.open('$dir/$name');
-          debugPrint('GemmaService: Dart-preloaded $name from $dir');
-        } catch (e) {
-          debugPrint('GemmaService: Dart-preload abs of $name failed: $e');
-        }
-      }
-    }
-    for (final name in libs) {
-      try {
-        DynamicLibrary.open(name);
-        debugPrint('GemmaService: Dart-preloaded $name (basename)');
-      } catch (e) {
-        debugPrint('GemmaService: Dart-preload basename of $name failed: $e');
-      }
-    }
-  }();
-  return _nativePreloadTask!;
 }
 
 /// Represents a message in chat history for context building.
@@ -741,7 +667,7 @@ class GemmaOfflineService {
         topK: _defaultTopK,
         temperature: _defaultTemperature,
         isThinking: false,
-        modelType: ModelType.gemma4,
+        modelType: ModelType.gemmaIt,
       );
 
       final session = _ConversationSession(
@@ -1013,17 +939,10 @@ class GemmaOfflineService {
       _modelPath = path;
       debugPrint('GemmaService: Initializing with model at $path');
 
-      // Map LiteRT-LM .so files into the current isolate's linker namespace
-      // before flutter_gemma's FFI client tries the basename RTLD_GLOBAL
-      // dlopen. Without this, on some Android builds the call returns NULL
-      // even though Application.onCreate ran the same load from Kotlin.
-      await _preloadLiteRtNativeLibraries();
-
       await FlutterGemma.initialize();
 
       await FlutterGemma.installModel(
-        modelType: ModelType.gemma4,
-        fileType: ModelFileType.litertlm,
+        modelType: ModelType.gemmaIt,
       ).fromFile(path).install();
 
       final backends = _liteRtBackendsToTry(
@@ -1039,10 +958,6 @@ class GemmaOfflineService {
           _model = await FlutterGemma.getActiveModel(
             maxTokens: _effectiveMaxTokens,
             preferredBackend: backend,
-            // Gemma 4 E2B is natively multimodal — enable so students can
-            // snap a math problem from a textbook and have the model solve it.
-            supportImage: true,
-            maxNumImages: 1,
           );
 
           // SKIP warmup on low-RAM devices to save memory and prevent OOM
@@ -1137,9 +1052,7 @@ class GemmaOfflineService {
   /// - Subsequent messages: sends ONLY the new user message (KV cache has history)
   /// - This is 2-3x faster than rebuilding prompt every turn
   ///
-  /// When [imageBytes] is non-null, sends a multimodal `Message.withImage` and
-  /// always rebuilds full context (the image must be paired with the system
-  /// prompt; the fast KV-reuse path is skipped).
+  /// Note: this app's offline path is text-only on `flutter_gemma 0.12.6`.
   Stream<String> runInferenceAccumulating({
     required int grade,
     required String subjectEnglish,
@@ -1199,7 +1112,7 @@ class GemmaOfflineService {
               topK: _defaultTopK,
               temperature: _defaultTemperature,
               isThinking: false,
-              modelType: ModelType.gemma4,
+              modelType: ModelType.gemmaIt,
             );
             isFreshChat = true;
           }
@@ -1227,12 +1140,13 @@ class GemmaOfflineService {
             final kvCacheValid = _memoryManager.isKvCacheValid(sessionId);
             final sessionMatchesContext = session != null && session.matches(grade, subjectEnglish);
 
-            // An incoming image must always go through the full-context path —
-            // the KV-reuse fast path skips system prompt and image-token prefix,
-            // which corrupts vision encoding.
-            final hasImage = imageBytes != null;
-
-            if (!isFreshChat && hasSessionHistory && !isContinuation && kvCacheValid && sessionMatchesContext && !hasImage) {
+            // flutter_gemma 0.12.6 path (working in deef7b4) is text-only in this app.
+            // If an image is provided, we still proceed as text.
+            if (!isFreshChat &&
+                hasSessionHistory &&
+                !isContinuation &&
+                kvCacheValid &&
+                sessionMatchesContext) {
               // FAST PATH: KV cache active, just send new message
               // This is 2-3x faster! (Skip prefill of system+history tokens)
               promptToSend = userMessage.trim();
@@ -1283,20 +1197,11 @@ class GemmaOfflineService {
 
           // Add prefill timeout to prevent freezing during model preparation
           try {
-            final query = imageBytes != null
-                ? Message.withImage(
-                    text: promptToSend,
-                    imageBytes: imageBytes,
-                    isUser: true,
-                  )
-                : Message.text(text: promptToSend, isUser: true);
-            await chat.addQueryChunk(query)
+            await chat
+                .addQueryChunk(Message.text(text: promptToSend, isUser: true))
                 .timeout(_prefillTimeout, onTimeout: () {
               throw TimeoutException('Model prefill took too long', _prefillTimeout);
             });
-            if (imageBytes != null) {
-              debugPrint('GemmaService: Image attached (${imageBytes.lengthInBytes} bytes)');
-            }
           } on TimeoutException catch (e) {
             debugPrint('GemmaService: Prefill timeout: $e');
             _markIncompleteGeneration(sessionId);

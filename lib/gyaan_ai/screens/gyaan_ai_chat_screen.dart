@@ -395,15 +395,19 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
         : baseSystem;
 
     final imagePath = imageToSend?.path;
-    // Read image bytes BEFORE we null out _pendingImage in setState below.
-    // Gemma 4 E2B is multimodal — these bytes go straight into Message.withImage.
-    Uint8List? imageBytes;
-    if (imageToSend != null) {
-      try {
-        imageBytes = await imageToSend.readAsBytes();
-      } catch (e) {
-        debugPrint('ChatScreen: Failed to read image bytes: $e');
-      }
+    // Read preview path only — flutter_gemma 0.12.x is text-only; we do not ship
+    // pixels to the model (prevents pointless memory use and FFI edge cases).
+    // User should type what’s in the photo; we optionally nudge them below.
+    if (imageToSend != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This offline build reads your text only — briefly describe '
+            'what’s in the photo (e.g. the exact question) so the tutor can answer.',
+          ),
+          duration: Duration(seconds: 5),
+        ),
+      );
     }
     // Reset auto-continue counter only when user sends a brand-new question
     final isContinuation = text.trim().toLowerCase() == 'continue';
@@ -461,7 +465,6 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
         systemPrompt: system,
         sessionId: widget.sessionId,
         history: history,
-        imageBytes: imageBytes,
       )) {
         if (_stopRequested) break;
 
@@ -1110,6 +1113,17 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
         ],
       );
     }
+    // While tokens arrive, Markdown + LaTeX see half-formed `###`, `**`, `$…`
+    // chunks — that has triggered native crashes (SIGSEGV in libflutter) on
+    // some Android builds. Render plain text until streaming finishes.
+    if (line.streaming) {
+      return wrap(
+        SelectableText(
+          line.content,
+          style: baseStyle,
+        ),
+      );
+    }
     if (_answerLang == _AnswerLang.english || line.dbId == null) {
       return wrap(_SafeMarkdown(data: line.content, style: baseStyle));
     }
@@ -1283,10 +1297,10 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Photograph a textbook problem — works fully offline',
+                            'Attach a clear photo + type the question — offline tutor reads your text',
                             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: GyaanAiColors.textSecondary,
-                              height: 1.3,
+                                  color: GyaanAiColors.textSecondary,
+                                  height: 1.3,
                             ),
                           ),
                         ],
