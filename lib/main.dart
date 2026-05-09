@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_gemma/flutter_gemma.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -20,10 +19,8 @@ Future<void> main() async {
   final settings = AppSettingsService(prefs);
   final db = await LocalDbService.open();
 
-  // Initialize FlutterGemma in background (don't block app startup)
-  FlutterGemma.initialize().catchError((e) {
-    // Ignore initialization errors - will handle in splash screen
-  });
+  // FlutterGemma initializes lazily in [GemmaOfflineService.initialize] so low-RAM
+  // devices avoid native/plugin work until the offline model is actually needed.
 
   // Create container with memory pressure handling
   final container = ProviderContainer(

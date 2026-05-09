@@ -8,40 +8,19 @@ String buildGyaanAiSystemPrompt({
   required String subjectEnglish,
   bool hasImage = false,
 }) {
-  // General mode (grade=0) - answer any question
   if (grade == 0 || subjectEnglish.toLowerCase() == 'general') {
-    final imgNote = hasImage
-        ? 'An image has been attached — analyze it carefully and answer based on what you see. '
-        : '';
-    return '[NEW CONVERSATION] You are GyaanAi, helpful AI assistant for students in Nepal. '
-        '$imgNote'
-        'Ignore any previous conversation context. '
-        'User may ask in English or Nepali. '
-        'Reply in the same language the student used. If they wrote in Nepali (Devanagari), reply in Nepali; otherwise reply in English. '
-        'Keep numerals, formulas, code, and LaTeX in Latin script even when replying in Nepali. '
-        'Be helpful, accurate, concise. '
-        'For math: show steps + answer. '
-        'For code: give working examples.';
+    final img = hasImage ? 'Image attached—analyze it. ' : '';
+    return 'GyaanAi: Nepal student assistant. ${img}Reply in student\'s language (Nepali/English). Keep math/code in Latin. Be concise.';
   }
 
-  final see = grade >= 9 ? ' (SEE prep — secondary education exam)' : '';
+  final see = grade >= 9 ? ' SEE exam prep.' : '';
   final subjectHints = getSubjectHints(subjectEnglish);
-  final imgInstruction = hasImage
-      ? 'An image has been attached — read/analyze it carefully. If it contains a question or math problem, solve it step by step. '
-      : '';
+  final img = hasImage ? 'Image attached—read and solve it. ' : '';
+  final hints = subjectHints.isNotEmpty ? '$subjectHints ' : '';
 
-  return '[NEW CONVERSATION - Class $grade $subjectEnglish] '
-      'You are GyaanAi, AI tutor ONLY for Class $grade $subjectEnglish$see following Nepal National Curriculum Framework (NCF). '
-      'Ignore any previous conversation about other subjects or grades. '
-      '$imgInstruction'
-      'Student may ask in English or Nepali (or mixed). '
-      'Reply in the same language the student used: Nepali (Devanagari) if they wrote in Nepali, English otherwise. '
-      'Keep numerals, formulas, code, and LaTeX expressions in Latin script even when the surrounding text is Nepali. '
-      'Use Nepal-relevant examples (Kathmandu, Narayani river, Mt. Everest, local context). '
-      '${subjectHints.isNotEmpty ? "$subjectHints " : ""}'
-      'If the question is a math problem: reply with ONLY math steps + formulas + answer (no prose). '
-      'Keep answers appropriate for Class $grade level. '
-      'For SEE preparation: focus on exam-likely questions and scoring methods.';
+  return 'GyaanAi: Class $grade $subjectEnglish tutor (Nepal NCF).$see '
+      '$img$hints'
+      'Reply in student\'s language. Keep math/code in Latin script. Nepal examples. Concise answers.';
 }
 
 /// Quick suggestion prompts for each subject to show in empty chat state

@@ -107,6 +107,9 @@ class MemoryConfig {
   /// Maximum characters per message before truncation
   final int maxMessageChars;
 
+  /// Max [SessionContext] entries kept in-memory (isolates KV metadata / summaries).
+  final int maxCachedSessions;
+
   /// Whether to use intelligent sentence boundary truncation
   final bool useSentenceBoundary;
 
@@ -116,16 +119,30 @@ class MemoryConfig {
     this.summarizationThreshold = 8,
     this.maxPromptChars = 2400,
     this.maxMessageChars = 500,
+    this.maxCachedSessions = 3,
     this.useSentenceBoundary = true,
   });
 
+  /// ~2 GB phones — prompt text can be generous here, but stay aligned with
+  /// [GemmaOfflineService] KV limits so LiteRT doesn't OOM-native-crash.
+  static const veryLowRam = MemoryConfig(
+    maxWorkingMemoryTurns: 3,
+    maxSummaryChars: 140,
+    summarizationThreshold: 6,
+    maxPromptChars: 540,
+    maxMessageChars: 200,
+    maxCachedSessions: 1,
+    useSentenceBoundary: true,
+  );
+
   /// Low RAM device configuration
   static const lowRam = MemoryConfig(
-    maxWorkingMemoryTurns: 3,
-    maxSummaryChars: 150,
-    summarizationThreshold: 6,
-    maxPromptChars: 650,
-    maxMessageChars: 200,
+    maxWorkingMemoryTurns: 5,
+    maxSummaryChars: 200,
+    summarizationThreshold: 8,
+    maxPromptChars: 880,
+    maxMessageChars: 300,
+    maxCachedSessions: 2,
     useSentenceBoundary: true,
   );
 
@@ -136,6 +153,7 @@ class MemoryConfig {
     summarizationThreshold: 8,
     maxPromptChars: 900,
     maxMessageChars: 280,
+    maxCachedSessions: 3,
     useSentenceBoundary: true,
   );
 }
@@ -200,9 +218,6 @@ class ConversationMemoryManager {
   /// Active sessions by session ID
   final Map<int, SessionContext> _sessions = {};
 
-  /// Maximum cached sessions (prevents memory bloat)
-  static const int _maxCachedSessions = 3;
-
   /// Get or create session context
   SessionContext getOrCreateSession({
     required int sessionId,
@@ -223,7 +238,7 @@ class ConversationMemoryManager {
     }
 
     // Evict oldest session if at capacity
-    if (_sessions.length >= _maxCachedSessions) {
+    if (_sessions.length >= _config.maxCachedSessions) {
       _evictOldestSession();
     }
 
@@ -301,16 +316,19 @@ class ConversationMemoryManager {
       }
     }
 
-    // Trim working memory if exceeds limit
+    // Trim working memory if exceeds limit. Eviction changes the [contextSummary]
+    // that gets prepended on the next *full* prompt — native KV no longer matches.
+    var evictedForSummary = false;
     while (session.workingMemory.length > _config.maxWorkingMemoryTurns) {
       final evicted = session.workingMemory.removeFirst();
       _incorporateIntoSummary(session, evicted);
+      evictedForSummary = true;
     }
-
-    // Invalidate KV cache when context changes significantly
-    if (session.messageCount > _config.summarizationThreshold) {
+    if (evictedForSummary) {
       session.invalidateKvCache();
     }
+    // IMPORTANT: Do NOT invalidate KV on raw message-count thresholds; that broke
+    // the fast path (KV stays valid for incremental turns until summary/working-memory changes).
   }
 
   /// Incorporate evicted turn into context summary

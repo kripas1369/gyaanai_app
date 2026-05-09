@@ -449,6 +449,7 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
       var fullAnswer = '';
       var lastUiAt = DateTime.fromMillisecondsSinceEpoch(0);
       var lastPainted = '';
+      var firstStreamChunk = true;
       const streamUiInterval = Duration(milliseconds: 25);
 
       // Build conversation history for context-aware responses
@@ -471,7 +472,11 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
         fullAnswer = assembled;
         if (!mounted) return;
         final now = DateTime.now();
-        if (now.difference(lastUiAt) < streamUiInterval) continue;
+        if (!firstStreamChunk &&
+            now.difference(lastUiAt) < streamUiInterval) {
+          continue;
+        }
+        firstStreamChunk = false;
         lastUiAt = now;
         lastPainted = assembled;
         setState(() {
@@ -809,6 +814,7 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
       var fullAnswer = '';
       var lastUiAt = DateTime.fromMillisecondsSinceEpoch(0);
       var lastPainted = '';
+      var firstStreamChunk = true;
       const streamUiInterval = Duration(milliseconds: 25);
 
       final history = rows.map((row) => ChatHistoryMessage(
@@ -829,7 +835,11 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
         fullAnswer = assembled;
         if (!mounted) return;
         final now = DateTime.now();
-        if (now.difference(lastUiAt) < streamUiInterval) continue;
+        if (!firstStreamChunk &&
+            now.difference(lastUiAt) < streamUiInterval) {
+          continue;
+        }
+        firstStreamChunk = false;
         lastUiAt = now;
         lastPainted = assembled;
         setState(() {

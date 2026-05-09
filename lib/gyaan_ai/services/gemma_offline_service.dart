@@ -40,6 +40,41 @@ String _friendlyGemmaInitFailureMessage(Object error) {
   return detail;
 }
 
+/// Remove lone UTF-16 surrogates from a token string.
+///
+/// On-device LiteRT tokenizers can emit multi-code-unit emoji (e.g. 😊 = U+1F60A)
+/// split across consecutive tokens as a lone high surrogate in one yield and its
+/// low surrogate in the next. Flutter's NativeParagraphBuilder rejects strings
+/// with lone surrogates with "string is not well-formed UTF-16".
+///
+/// This strips the bad code unit rather than buffering it so the rendered text
+/// is always valid — the emoji still appears once the pair is complete in [acc].
+String _stripLoneSurrogates(String s) {
+  if (s.isEmpty) return s;
+  final buf = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    final u = s.codeUnitAt(i);
+    if (u >= 0xD800 && u <= 0xDBFF) {
+      // High surrogate — valid only if immediately followed by a low surrogate.
+      if (i + 1 < s.length) {
+        final lo = s.codeUnitAt(i + 1);
+        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+          buf.write(s[i]);
+          buf.write(s[i + 1]);
+          i++;
+          continue;
+        }
+      }
+      // Lone high surrogate — drop it.
+    } else if (u >= 0xDC00 && u <= 0xDFFF) {
+      // Lone low surrogate — drop it.
+    } else {
+      buf.write(s[i]);
+    }
+  }
+  return buf.toString();
+}
+
 /// Represents a message in chat history for context building.
 class ChatHistoryMessage {
   final String role; // 'user' or 'assistant'
@@ -342,6 +377,7 @@ String _buildOfflineInferencePrompt({
   required int maxChars,
   List<ChatHistoryMessage>? history,
   bool isLowRamDevice = true,
+  bool twoGbClassRam = false,
 }) {
   String sanitize(String input) {
     var s = input.trim();
@@ -364,7 +400,8 @@ String _buildOfflineInferencePrompt({
       buildGyaanAiSystemPrompt(grade: grade, subjectEnglish: subjectEnglish);
   // System prompt truncation - AGGRESSIVE for fast prefill
   // Class 7 doesn't need verbose system prompts
-  final maxSystemChars = isLowRamDevice ? 250 : 400;
+  final maxSystemChars =
+      twoGbClassRam ? 320 : (isLowRamDevice ? 250 : 400);
   if (system.length > maxSystemChars) {
     system = system.substring(0, maxSystemChars);
   }
@@ -379,8 +416,12 @@ String _buildOfflineInferencePrompt({
   if (history != null && history.isNotEmpty) {
     // For continuation: include last exchange (trimmed)
     // For normal: include only last 2 turns for speed
-    final maxTurns = isContinuation ? 3 : (isLowRamDevice ? 3 : 5);
-    final maxMsgChars = isContinuation ? 600 : (isLowRamDevice ? 280 : 450);
+    final maxTurns = isContinuation
+        ? 3
+        : (twoGbClassRam ? 3 : (isLowRamDevice ? 3 : 5));
+    final maxMsgChars = isContinuation
+        ? (twoGbClassRam ? 650 : 600)
+        : (twoGbClassRam ? 320 : (isLowRamDevice ? 280 : 450));
 
     final recentHistory = history.length > maxTurns
         ? history.sublist(history.length - maxTurns)
@@ -402,7 +443,7 @@ String _buildOfflineInferencePrompt({
 
   // Current user message - keep short for fast prefill
   var user = cleanedUserMessage.trim();
-  final maxUserChars = isLowRamDevice ? 500 : 750;
+  final maxUserChars = twoGbClassRam ? 560 : (isLowRamDevice ? 500 : 750);
   if (user.length > maxUserChars) {
     user = '${user.substring(0, maxUserChars)}…';
   }
@@ -420,6 +461,7 @@ String _buildOfflineInferencePrompt({
         maxChars: maxChars,
         history: history.sublist(history.length - 2), // Keep only last 2 messages
         isLowRamDevice: isLowRamDevice,
+        twoGbClassRam: twoGbClassRam,
       );
     }
     if (history != null && history.isNotEmpty) {
@@ -431,6 +473,7 @@ String _buildOfflineInferencePrompt({
         maxChars: maxChars,
         history: [], // Drop all history on overflow
         isLowRamDevice: isLowRamDevice,
+        twoGbClassRam: twoGbClassRam,
       );
     }
     prompt = prompt.substring(0, maxChars);
@@ -438,20 +481,14 @@ String _buildOfflineInferencePrompt({
   return prompt;
 }
 
-/// Android: GPU before CPU. CPU LiteRT often applies [TfLiteXNNPackDelegate], which has
-/// triggered `DYNAMIC_UPDATE_SLICE` prepare failures for some Gemma `.litertlm` builds.
-List<PreferredBackend> _defaultLiteRtBackendOrder() {
-  if (defaultTargetPlatform == TargetPlatform.android) {
-    return [PreferredBackend.gpu, PreferredBackend.cpu];
-  }
-  return [PreferredBackend.cpu, PreferredBackend.gpu];
-}
-
+/// Android normally prefers GPU (faster); on ≤~2.5 GB phones we prefer CPU first
+/// to shave peak VRAM/tensor footprint on weak SOCs at the cost of throughput.
 List<PreferredBackend> _liteRtBackendsToTry({
   PreferredBackend? lastUsed,
   required bool preferOtherFirst,
+  required List<PreferredBackend> baseOrder,
 }) {
-  final defaults = _defaultLiteRtBackendOrder();
+  final defaults = baseOrder;
   if (!preferOtherFirst || lastUsed == null) return defaults;
   final others = defaults.where((b) => b != lastUsed).toList();
   return [...others, lastUsed];
@@ -473,20 +510,23 @@ List<PreferredBackend> _liteRtBackendsToTry({
 /// - Optimized prompt construction (primacy-recency pattern)
 /// - Intelligent truncation at sentence boundaries
 class GemmaOfflineService {
-  /// KV / context budget.
+  /// KV / context budget (`maxTokens` for LiteRT session).
   ///
-  /// For ~2GB RAM phones, large context windows slow prefill a lot and can
-  /// cause OOM / LiteRT errors. Keep this aggressive.
-  static const int _maxTokensVeryLowRam = 384; // ≤2GB
-  static const int _maxTokensLowRam = 512;     // >2GB and ≤3GB
-  static const int _maxTokensHighRam = 1024;   // >3GB
+  /// For ~2 GB-class phones, large KV windows slow prefill and can **native-crash**
+  /// LiteRT/OOM alongside the multi-GB Gemma weights. Do not tune these blindly to
+  /// "2× context" — use [ConversationMemoryManager] for richer *text*, not KV size.
+  static const double _twoGbClassRamThresholdGb =
+      2.5; // MemTotal / marketing “2 GB” tier
+  /// Between original 256 and the too-aggressive 512 (512 reproducibly OOMs weak devices).
+  static const int _maxTokensTwoGbClass = 384;
+  /// >2.5 and ≤3GB
+  static const int _maxTokensLowRam = 768;
+  static const int _maxTokensHighRam = 2048;
 
   /// Actual max tokens used - set during initialization based on device RAM.
   int _effectiveMaxTokens = _maxTokensLowRam;
 
-  /// Short warm-up - DISABLED by default on low-RAM devices.
-  static const String _warmupPrompt =
-      'You are GyaanAi tutor.\n\nStudent: hi\n\nTeacher:';
+
 
   /// Lower topK = fewer candidates per step = faster sampling on-device.
   /// SPEED: topK=3 for maximum speed (near-greedy, still good quality).
@@ -502,20 +542,20 @@ class GemmaOfflineService {
   /// OPTIMIZATION: Prefill freeze is ~proportional to prompt length.
   /// 500 chars ≈ 0.5-1s prefill, 800 chars ≈ 1-2s, 1200 chars ≈ 2-3s
   /// on a 2GHz device. Keeping prompts minimal for Class 7 level.
-  static const int _maxPromptCharsVeryLowRam = 420; // ≤2GB
-  static const int _maxPromptCharsLowRam = 600;     // >2GB and ≤3GB
-  static const int _maxPromptCharsHighRam = 900;    // >3GB
+  static const int _maxPromptCharsTwoGbClass = 480;
+  static const int _maxPromptCharsLowRam = 800;
+  static const int _maxPromptCharsHighRam = 1800;
   int _effectiveMaxPromptChars = _maxPromptCharsLowRam;
 
-  /// Max output tokens — 1024 tokens ≈ 700-800 words, enough for full math solutions.
-  static const int _defaultMaxOutputTokens = 1024;
+  /// Max generated tokens per reply (capped much lower on 2 GB-class devices).
+  int _effectiveMaxOutputTokens = 512;
 
-  /// Inference timeout to prevent AI freezing.
-  /// If inference takes longer than this, we abort and return partial response.
-  static const Duration _inferenceTimeout = Duration(seconds: 60);
+  /// Inference timeout — must be long enough for 1500 tokens at CPU speed (~2 tok/s = 750s).
+  /// On GPU (~8 tok/s) 1500 tokens ≈ 190s. Set to 10 minutes to never cut a full answer.
+  static const Duration _inferenceTimeout = Duration(minutes: 10);
 
-  /// Prefill timeout - if model takes too long to start generating, abort.
-  static const Duration _prefillTimeout = Duration(seconds: 30);
+  /// Prefill timeout — reading 1800 chars of prompt on CPU can take 20-40s.
+  static const Duration _prefillTimeout = Duration(seconds: 60);
 
   GemmaOfflineService({SharedPreferences? prefs}) : _prefs = prefs {
     _loadPersistedBackend();
@@ -568,8 +608,29 @@ class GemmaOfflineService {
   /// Device RAM in GB - detected at initialization.
   double _deviceRamGb = 2.0;
 
+  /// Phones in the “≈2 GB” bracket (marketing 2 GB / low MemTotal), including headroom.
+  bool get _isTwoGbClassRam => _deviceRamGb <= _twoGbClassRamThresholdGb;
+
   /// Whether this is a low-RAM device (≤3GB).
   bool get _isLowRamDevice => _deviceRamGb <= 3.0;
+
+  /// Android: GPU first for lower prefill / time-to-first-token. Conservative
+  /// [maxTokens] + prompt caps (not CPU-first) are what keep weak devices from OOM.
+  List<PreferredBackend> _liteRtPreferredOrder() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return [PreferredBackend.gpu, PreferredBackend.cpu];
+    }
+    return [PreferredBackend.cpu, PreferredBackend.gpu];
+  }
+
+  MemoryConfig _pickMemoryConfig() {
+    if (_isTwoGbClassRam) return MemoryConfig.veryLowRam;
+    if (_deviceRamGb <= 3.0) return MemoryConfig.lowRam;
+    return MemoryConfig.standard;
+  }
+
+  /// Native chat sessions to retain (each holds KV state).
+  int get _sessionCacheBudget => _isTwoGbClassRam ? 1 : _maxCachedSessions;
 
   /// Conversation memory manager for intelligent context handling.
   /// Uses memory tiering, session isolation, and optimized prompt construction.
@@ -643,7 +704,7 @@ class GemmaOfflineService {
     }
 
     // Cleanup old sessions if we have too many
-    if (_sessions.length >= _maxCachedSessions) {
+    if (_sessions.length >= _sessionCacheBudget) {
       final oldest = _sessions.entries.reduce(
         (a, b) => a.value.lastUsed.isBefore(b.value.lastUsed) ? a : b,
       );
@@ -868,26 +929,37 @@ class GemmaOfflineService {
       _deviceRamGb = detected;
       debugPrint('GemmaService: Detected ${_deviceRamGb.toStringAsFixed(1)}GB device RAM');
     } else {
-      // Conservative default — low-RAM settings are safer than high-RAM.
-      _deviceRamGb = 3.0;
-      debugPrint('GemmaService: RAM detection failed; defaulting to 3GB (low-RAM path)');
+      // Assume 2 GB-class when unknown — safer than treating the device as 3 GB+.
+      _deviceRamGb = 2.0;
+      debugPrint(
+        'GemmaService: RAM detection failed; defaulting to 2.0GB (2 GB-class path)',
+      );
     }
 
-    // Set adaptive limits based on estimated RAM
-    // OPTIMIZATION: Use smaller prompts even on high-RAM to reduce prefill freeze
-    if (_deviceRamGb <= 2.0) {
-      _effectiveMaxTokens = _maxTokensVeryLowRam;
-      _effectiveMaxPromptChars = _maxPromptCharsVeryLowRam;
-      debugPrint('GemmaService: Using VERY-LOW-RAM settings (maxTokens=$_effectiveMaxTokens, maxPromptChars=$_effectiveMaxPromptChars)');
+    if (_deviceRamGb <= _twoGbClassRamThresholdGb) {
+      _effectiveMaxTokens = _maxTokensTwoGbClass;
+      _effectiveMaxPromptChars = _maxPromptCharsTwoGbClass;
+      _effectiveMaxOutputTokens = 450;
+      debugPrint(
+        'GemmaService: 2 GB-class settings (KV maxTokens=$_effectiveMaxTokens, '
+        'maxPromptChars=$_effectiveMaxPromptChars, maxGen=$_effectiveMaxOutputTokens)',
+      );
     } else if (_deviceRamGb <= 3.0) {
       _effectiveMaxTokens = _maxTokensLowRam;
       _effectiveMaxPromptChars = _maxPromptCharsLowRam;
-      debugPrint('GemmaService: Using LOW-RAM settings (maxTokens=$_effectiveMaxTokens, maxPromptChars=$_effectiveMaxPromptChars)');
+      _effectiveMaxOutputTokens = 600;
+      debugPrint(
+        'GemmaService: Low-RAM settings (maxTokens=$_effectiveMaxTokens, '
+        'maxPromptChars=$_effectiveMaxPromptChars, maxGen=$_effectiveMaxOutputTokens)',
+      );
     } else {
-      // Standard/High RAM device
       _effectiveMaxTokens = _maxTokensHighRam;
       _effectiveMaxPromptChars = _maxPromptCharsHighRam;
-      debugPrint('GemmaService: Using STANDARD settings (maxTokens=$_effectiveMaxTokens, maxPromptChars=$_effectiveMaxPromptChars)');
+      _effectiveMaxOutputTokens = 1500; // ~1000 words — full detailed explanations
+      debugPrint(
+        'GemmaService: Standard settings (maxTokens=$_effectiveMaxTokens, '
+        'maxPromptChars=$_effectiveMaxPromptChars, maxGen=$_effectiveMaxOutputTokens)',
+      );
     }
   }
 
@@ -920,11 +992,13 @@ class GemmaOfflineService {
 
     // Initialize memory manager with appropriate config
     if (!_memoryManagerInitialized) {
-      _memoryManager = ConversationMemoryManager(
-        config: _isLowRamDevice ? MemoryConfig.lowRam : MemoryConfig.standard,
-      );
+      final memCfg = _pickMemoryConfig();
+      _memoryManager = ConversationMemoryManager(config: memCfg);
       _memoryManagerInitialized = true;
-      debugPrint('GemmaService: Memory manager initialized (${_isLowRamDevice ? "low-RAM" : "standard"} config)');
+      debugPrint(
+        'GemmaService: Memory manager initialized '
+        '(maxPrompt=${memCfg.maxPromptChars}, maxSessions=${memCfg.maxCachedSessions})',
+      );
     }
 
     try {
@@ -948,6 +1022,7 @@ class GemmaOfflineService {
       final backends = _liteRtBackendsToTry(
         lastUsed: _lastBackendUsed,
         preferOtherFirst: tryOtherBackendFirst,
+        baseOrder: _liteRtPreferredOrder(),
       );
 
       Object? lastFailure;
@@ -960,27 +1035,9 @@ class GemmaOfflineService {
             preferredBackend: backend,
           );
 
-          // SKIP warmup on low-RAM devices to save memory and prevent OOM
-          final shouldSkipWarmup = skipWarmup || _isLowRamDevice;
-          if (!shouldSkipWarmup) {
-            debugPrint('GemmaService: Preflight warm-up...');
-            final warmChat = await _model!.createChat();
-            await warmChat.addQueryChunk(
-              Message.text(text: _warmupPrompt, isUser: true),
-            );
-            final warmResp = await warmChat.generateChatResponse();
-            final text = warmResp is TextResponse ? warmResp.token.trim() : '';
-            if (text.isEmpty) {
-              throw StateError('Warm-up returned empty text (same failure mode as chat).');
-            }
-            debugPrint(
-              'GemmaService: Model ready on $backend (warm-up ok, ${text.length} chars).',
-            );
-          } else {
-            debugPrint(
-              'GemmaService: Model loaded on $backend (warm-up skipped for ${_isLowRamDevice ? "low-RAM device" : "fast startup"}).',
-            );
-          }
+          // Always skip warmup — the first real chat query validates the session
+          // and warmup was adding ~10s of extra latency before every first answer.
+          debugPrint('GemmaService: Model loaded on $backend (warmup skipped).');
 
           _lastBackendUsed = backend;
           unawaited(_persistBackend(backend));
@@ -1071,7 +1128,8 @@ class GemmaOfflineService {
     await _acquireLock();
 
     try {
-      final outCap = maxOutputTokens ?? _defaultMaxOutputTokens;
+      final requestedOut = maxOutputTokens ?? _effectiveMaxOutputTokens;
+      final outCap = requestedOut.clamp(1, _effectiveMaxOutputTokens);
 
       for (var attempt = 0; attempt < 2; attempt++) {
         try {
@@ -1150,8 +1208,9 @@ class GemmaOfflineService {
               // FAST PATH: KV cache active, just send new message
               // This is 2-3x faster! (Skip prefill of system+history tokens)
               promptToSend = userMessage.trim();
-              if (promptToSend.length > 750) {
-                promptToSend = '${promptToSend.substring(0, 750)}…';
+              final fastCap = _isTwoGbClassRam ? 540 : 750;
+              if (promptToSend.length > fastCap) {
+                promptToSend = '${promptToSend.substring(0, fastCap)}…';
               }
               debugPrint('GemmaService: REUSING KV cache - sending only user message (${promptToSend.length} chars)');
             } else {
@@ -1187,6 +1246,7 @@ class GemmaOfflineService {
               maxChars: _effectiveMaxPromptChars,
               history: history,
               isLowRamDevice: _isLowRamDevice,
+              twoGbClassRam: _isTwoGbClassRam,
             );
             debugPrint('GemmaService: LEGACY prompt building (${promptToSend.length} chars)');
           }
@@ -1214,12 +1274,13 @@ class GemmaOfflineService {
 
           var acc = '';
           var tokenCount = 0;
-          // SPEED: Yield every token for smoother word-by-word display
-          const yieldEveryNTokens = 1;
+          // Yield every 3 tokens — reduces Flutter setState rebuilds per second
+          // which competes with GPU inference on the same hardware.
+          const yieldEveryNTokens = 3;
 
           // Track last token time for stall detection
           var lastTokenTime = DateTime.now();
-          const stallThreshold = Duration(seconds: 15);
+          const stallThreshold = Duration(seconds: 45);
 
           await for (final response in chat.generateChatResponseAsync()) {
             // Check for inference timeout
@@ -1249,10 +1310,11 @@ class GemmaOfflineService {
 
             if (response is TextResponse) {
               if (response.token.isEmpty) continue;
-              acc += response.token;
+              // Sanitize token: remove lone UTF-16 surrogates that crash Flutter's
+              // text painter when emoji are split mid-stream by the native tokenizer.
+              acc += _stripLoneSurrogates(response.token);
               tokenCount++;
               lastTokenTime = now;
-              // Yield every N tokens - simpler and faster than DateTime checks
               if (tokenCount % yieldEveryNTokens == 0 || tokenCount >= outCap) {
                 yield acc;
               }
@@ -1340,7 +1402,7 @@ class GemmaOfflineService {
       // Always release lock
       _releaseLock();
 
-      // AGGRESSIVE CLEANUP for low-RAM devices (Google AI Edge Gallery pattern)
+      // Tight-RAM tier: shrink Dart-side caches every turn (KV stays in native).
       if (_isLowRamDevice) {
         _cleanupMemory();
       }
@@ -1363,9 +1425,10 @@ class GemmaOfflineService {
     }
 
     // Truncate session history to last 2 messages only
+    const keepHist = 4;
     for (final session in _sessions.values) {
-      if (session.history.length > 4) {
-        final keep = session.history.sublist(session.history.length - 4);
+      if (session.history.length > keepHist) {
+        final keep = session.history.sublist(session.history.length - keepHist);
         session.history.clear();
         session.history.addAll(keep);
       }
