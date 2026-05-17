@@ -694,11 +694,11 @@ class _SessionTile extends StatelessWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.chat_bubble_outline_rounded, size: 10, color: color),
-                              const SizedBox(width: 3),
+                              Icon(Icons.chat_bubble_outline_rounded, size: 12, color: color),
+                              const SizedBox(width: 4),
                               Text(
                                 '${row.messageCount} messages',
-                                style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w600),
+                                style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600),
                               ),
                             ],
                           ),

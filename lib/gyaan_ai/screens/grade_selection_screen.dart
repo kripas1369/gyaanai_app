@@ -30,7 +30,8 @@ class _GradeSelectionScreenState extends ConsumerState<GradeSelectionScreen>
   @override
   void initState() {
     super.initState();
-    _waveCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
+    // 18s cycle: alive but cheap. Avoids continuous full-banner repaint at 60 fps.
+    _waveCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 18))..repeat();
     _loadLast();
     _loadStudentName();
   }
@@ -253,9 +254,9 @@ class _HeroBanner extends StatelessWidget {
           borderRadius: BorderRadius.circular(24),
           boxShadow: [
             BoxShadow(
-              color: const Color(0xFF1B5E20).withValues(alpha: 0.4),
-              blurRadius: 24,
-              offset: const Offset(0, 8),
+              color: const Color(0xFF1B5E20).withValues(alpha: 0.35),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
             ),
           ],
         ),
@@ -296,7 +297,7 @@ class _HeroBanner extends StatelessWidget {
                           'Nepal Curriculum • Powered by Gemma 4',
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.8),
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                           ),
                         ),
                         const SizedBox(height: 12),
@@ -331,7 +332,7 @@ class _Pill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.18),
         borderRadius: BorderRadius.circular(20),
@@ -340,9 +341,9 @@ class _Pill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 10, color: Colors.white),
-          const SizedBox(width: 3),
-          Text(label, style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w600)),
+          Icon(icon, size: 12, color: Colors.white),
+          const SizedBox(width: 4),
+          Text(label, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
         ],
       ),
     );
@@ -411,10 +412,10 @@ class _GradeTile extends StatelessWidget {
             boxShadow: [
               BoxShadow(
                 color: isHighlighted
-                    ? style.accent.withValues(alpha: 0.25)
+                    ? style.accent.withValues(alpha: 0.22)
                     : Colors.black.withValues(alpha: 0.06),
-                blurRadius: isHighlighted ? 16 : 10,
-                offset: const Offset(0, 4),
+                blurRadius: isHighlighted ? 12 : 8,
+                offset: const Offset(0, 3),
               ),
             ],
           ),
@@ -431,7 +432,7 @@ class _GradeTile extends StatelessWidget {
               Text(
                 'Class $grade',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11.5,
                   fontWeight: FontWeight.w600,
                   color: GyaanAiColors.textSecondary,
                 ),
@@ -480,9 +481,9 @@ class _SeeTile extends StatelessWidget {
             ),
             boxShadow: [
               BoxShadow(
-                color: const Color(0xFF6A1B9A).withValues(alpha: 0.4),
-                blurRadius: 20,
-                offset: const Offset(0, 6),
+                color: const Color(0xFF6A1B9A).withValues(alpha: 0.32),
+                blurRadius: 14,
+                offset: const Offset(0, 5),
               ),
             ],
           ),
@@ -568,7 +569,7 @@ class _SeePill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(20),
@@ -576,11 +577,11 @@ class _SeePill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 10, color: Colors.white.withValues(alpha: 0.9)),
-          const SizedBox(width: 3),
+          Icon(icon, size: 12, color: Colors.white.withValues(alpha: 0.9)),
+          const SizedBox(width: 4),
           Text(
             label,
-            style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 9, fontWeight: FontWeight.w600),
+            style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 11, fontWeight: FontWeight.w600),
           ),
         ],
       ),
@@ -610,9 +611,9 @@ class _GeneralAiTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(18),
             boxShadow: [
               BoxShadow(
-                color: const Color(0xFF7C3AED).withValues(alpha: 0.3),
-                blurRadius: 14,
-                offset: const Offset(0, 5),
+                color: const Color(0xFF7C3AED).withValues(alpha: 0.25),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
               ),
             ],
           ),

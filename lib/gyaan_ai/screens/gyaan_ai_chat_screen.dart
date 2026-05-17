@@ -441,8 +441,23 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
       }
 
       if (!mounted) return;
+      // Build the stable list ONCE: history bubbles + a placeholder streaming
+      // assistant bubble at the end. During the await-for loop below we only
+      // replace [_lines.last], so the prior bubbles never rebuild per token.
+      final baseLines = _buildLinesFromRows(rows, lastUserImagePath: imagePath);
+      final streamStart = DateTime.now();
       setState(() {
-        _lines = _buildLinesFromRows(rows, lastUserImagePath: imagePath);
+        _lines = [
+          ...baseLines,
+          _ChatLine(
+            dbId: null,
+            role: 'assistant',
+            content: '',
+            createdAt: streamStart,
+            streaming: true,
+            citations: ragResult.citations,
+          ),
+        ];
       });
       _scrollToBottom();
 
@@ -450,7 +465,9 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
       var lastUiAt = DateTime.fromMillisecondsSinceEpoch(0);
       var lastPainted = '';
       var firstStreamChunk = true;
-      const streamUiInterval = Duration(milliseconds: 25);
+      // Paint ~12 fps during streaming on low-end devices: enough to feel
+      // live, low enough to leave the CPU for LiteRT inference.
+      const streamUiInterval = Duration(milliseconds: 80);
 
       // Build conversation history for context-aware responses
       final history = rows.map((row) => ChatHistoryMessage(
@@ -482,13 +499,14 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
         setState(() {
           _preparing = false;
           _streamingAssistant = true;
+          // Only the streaming tail bubble changes; baseLines stays referentially stable.
           _lines = [
-            ..._buildLinesFromRows(rows, lastUserImagePath: imagePath),
+            ...baseLines,
             _ChatLine(
               dbId: null,
               role: 'assistant',
               content: assembled,
-              createdAt: DateTime.now(),
+              createdAt: streamStart,
               streaming: true,
               citations: ragResult.citations,
             ),
@@ -500,13 +518,14 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
         setState(() {
           _streamingAssistant = true;
           _lines = [
-            ..._buildLinesFromRows(rows, lastUserImagePath: imagePath),
+            ...baseLines,
             _ChatLine(
               dbId: null,
               role: 'assistant',
               content: fullAnswer,
-              createdAt: DateTime.now(),
+              createdAt: streamStart,
               streaming: true,
+              citations: ragResult.citations,
             ),
           ];
         });
@@ -1548,20 +1567,46 @@ class _GyaanAiChatScreenState extends ConsumerState<GyaanAiChatScreen> {
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                     itemCount: _lines.length + (showAnimation ? 1 : 0) + (showContinueButton ? 1 : 0),
+                    // Bubbles repaint independently; the streaming tail's text
+                    // change must not trigger repaints of stable history items.
+                    addRepaintBoundaries: true,
+                    // No keep-alive needed: the items are cheap markdown text
+                    // and the off-screen ones don't hold async work.
+                    addAutomaticKeepAlives: false,
                     itemBuilder: (context, i) {
                       if (showContinueButton && i == _lines.length) {
-                        return _ContinueButton(onPressed: _continueResponse);
+                        return _ContinueButton(
+                          key: const ValueKey('chat-continue-btn'),
+                          onPressed: _continueResponse,
+                        );
                       }
                       final animationIndex = showContinueButton ? _lines.length + 1 : _lines.length;
                       if (showAnimation && i == animationIndex) {
                         if (_showSalute) {
-                          return _SaluteAnimation(onComplete: _dismissSalute);
+                          return _SaluteAnimation(
+                            key: const ValueKey('chat-salute'),
+                            onComplete: _dismissSalute,
+                          );
                         }
-                        return _TypingBlock(preparing: _preparing);
+                        return _TypingBlock(
+                          key: const ValueKey('chat-typing'),
+                          preparing: _preparing,
+                        );
                       }
                       final line = _lines[i];
                       final isUser = line.role == 'user';
+                      // Stable key per bubble: dbId for persisted messages,
+                      // a fixed 'streaming-tail' sentinel for the live one so
+                      // its Element survives content updates without remount.
+                      final key = line.dbId != null
+                          ? ValueKey<String>('msg-${line.dbId}')
+                          : (line.streaming
+                              ? const ValueKey<String>('msg-streaming-tail')
+                              : ValueKey<String>(
+                                  'msg-${line.role}-${line.createdAt.microsecondsSinceEpoch}',
+                                ));
                       return Padding(
+                        key: key,
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Align(
                           alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -1955,7 +2000,7 @@ class _ChatLine {
 /// Continue button shown when AI response was truncated
 /// Styled like ChatGPT/Claude's continue generation button
 class _ContinueButton extends StatefulWidget {
-  const _ContinueButton({required this.onPressed});
+  const _ContinueButton({super.key, required this.onPressed});
 
   final VoidCallback onPressed;
 
@@ -2004,8 +2049,8 @@ class _ContinueButtonState extends State<_ContinueButton>
                 boxShadow: [
                   BoxShadow(
                     color: GyaanAiColors.secondary.withValues(alpha: glowOpacity),
-                    blurRadius: 20,
-                    spreadRadius: 2,
+                    blurRadius: 14,
+                    spreadRadius: 1,
                   ),
                 ],
               ),
@@ -2183,7 +2228,7 @@ class _StopGeneratingButtonState extends State<_StopGeneratingButton>
 }
 
 class _TypingBlock extends StatefulWidget {
-  const _TypingBlock({this.preparing = false});
+  const _TypingBlock({super.key, this.preparing = false});
 
   final bool preparing;
 
@@ -2398,7 +2443,7 @@ class _RunningManPainter extends CustomPainter {
 
 /// Salute animation widget - shown briefly when response completes.
 class _SaluteAnimation extends StatefulWidget {
-  const _SaluteAnimation({required this.onComplete});
+  const _SaluteAnimation({super.key, required this.onComplete});
 
   final VoidCallback onComplete;
 
@@ -2587,9 +2632,7 @@ class _AnimatedStreamingText extends StatefulWidget {
 
 class _AnimatedStreamingTextState extends State<_AnimatedStreamingText>
     with TickerProviderStateMixin {
-  int _displayedLength = 0;
   late final AnimationController _cursorController;
-  bool _isAnimating = false;
 
   @override
   void initState() {
@@ -2598,35 +2641,6 @@ class _AnimatedStreamingTextState extends State<_AnimatedStreamingText>
       vsync: this,
       duration: const Duration(milliseconds: 530),
     )..repeat(reverse: true);
-    _displayedLength = widget.text.length;
-  }
-
-  @override
-  void didUpdateWidget(_AnimatedStreamingText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.text.length > _displayedLength) {
-      _animateToNewLength(widget.text.length);
-    } else if (widget.text.length < _displayedLength) {
-      _displayedLength = widget.text.length;
-    }
-  }
-
-  void _animateToNewLength(int targetLength) async {
-    if (_isAnimating) return;
-    _isAnimating = true;
-
-    while (_displayedLength < targetLength && mounted) {
-      await Future.delayed(const Duration(milliseconds: 12));
-      if (mounted && _displayedLength < widget.text.length) {
-        setState(() {
-          // Adaptive speed: faster for longer chunks
-          final remaining = widget.text.length - _displayedLength;
-          final step = remaining > 50 ? 4 : (remaining > 20 ? 3 : 2);
-          _displayedLength = (_displayedLength + step).clamp(0, widget.text.length);
-        });
-      }
-    }
-    _isAnimating = false;
   }
 
   @override
@@ -2637,27 +2651,25 @@ class _AnimatedStreamingTextState extends State<_AnimatedStreamingText>
 
   @override
   Widget build(BuildContext context) {
-    final displayText = widget.text.substring(
-      0,
-      _displayedLength.clamp(0, widget.text.length),
-    );
-
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cursorColor = isDark
         ? GyaanAiColors.primary.withValues(alpha: 0.9)
         : GyaanAiColors.primary;
 
+    // While streaming we render PLAIN text — not MarkdownBody. Re-parsing
+    // markdown + LaTeX every ~80 ms on a 2 GB device fights LiteRT for CPU
+    // and causes the visible "freeze". Final answer is re-rendered as
+    // markdown via [_buildAssistantMessageBody] once streaming ends.
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(
-          child: _StreamingMarkdown(
-            data: displayText,
+          child: Text(
+            widget.text,
             style: widget.style,
           ),
         ),
-        // Blinking cursor
         FadeTransition(
           opacity: _cursorController,
           child: Container(
@@ -2671,79 +2683,6 @@ class _AnimatedStreamingTextState extends State<_AnimatedStreamingText>
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Lightweight markdown for streaming - handles partial content gracefully.
-/// Uses the same LaTeX-aware logic as [_SafeMarkdown] so math renders correctly
-/// even while tokens are still arriving.
-class _StreamingMarkdown extends StatelessWidget {
-  const _StreamingMarkdown({required this.data, this.style});
-
-  final String data;
-  final TextStyle? style;
-
-  @override
-  Widget build(BuildContext context) {
-    var cleanData = data;
-
-    // Don't render incomplete code blocks - show as plain text until closed
-    final codeBlockCount = '```'.allMatches(cleanData).length;
-    if (codeBlockCount.isOdd) {
-      final lastIdx = cleanData.lastIndexOf('```');
-      if (lastIdx >= 0) {
-        cleanData = cleanData.substring(0, lastIdx) + cleanData.substring(lastIdx + 3);
-      }
-    }
-
-    // Handle $ signs: render valid LaTeX, strip only orphaned trailing $
-    final useLatex = _SafeMarkdown._hasValidLatex(cleanData);
-    if (!useLatex && cleanData.contains('\$')) {
-      cleanData = _SafeMarkdown._stripDollars(cleanData);
-    }
-
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return MarkdownBody(
-      data: useLatex ? cleanData : cleanData,
-      selectable: false,
-      shrinkWrap: true,
-      softLineBreak: true,
-      builders: useLatex
-          ? {
-              'latex': LatexElementBuilder(
-                textStyle: style,
-                textScaleFactor: 1.05,
-              ),
-            }
-          : {},
-      extensionSet: useLatex
-          ? md.ExtensionSet(
-              [LatexBlockSyntax(), ...md.ExtensionSet.gitHubFlavored.blockSyntaxes],
-              [LatexInlineSyntax(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
-            )
-          : md.ExtensionSet.gitHubFlavored,
-      styleSheet: MarkdownStyleSheet(
-        p: style,
-        code: style?.copyWith(
-          fontFamily: 'monospace',
-          fontSize: (style?.fontSize ?? 14) * 0.9,
-          backgroundColor: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
-        ),
-        codeblockDecoration: BoxDecoration(
-          color: isDark ? Colors.grey.shade900 : Colors.grey.shade100,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        blockquoteDecoration: BoxDecoration(
-          border: Border(
-            left: BorderSide(
-              color: GyaanAiColors.primary.withValues(alpha: 0.5),
-              width: 3,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

@@ -48,7 +48,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
     _logoCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
     _contentCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
-    _particleCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 8))
+    // 20s cycle: still feels alive without burning GPU at 60 fps on 2 GB phones.
+    _particleCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 20))
       ..repeat();
 
     _logoScale = Tween<double>(begin: 0.5, end: 1.0).animate(
@@ -260,14 +261,14 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                               ),
                               boxShadow: [
                                 BoxShadow(
-                                  color: const Color(0xFF43A047).withValues(alpha: 0.5),
-                                  blurRadius: 40,
-                                  spreadRadius: 8,
+                                  color: const Color(0xFF43A047).withValues(alpha: 0.4),
+                                  blurRadius: 22,
+                                  spreadRadius: 4,
                                 ),
                                 BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.3),
-                                  blurRadius: 24,
-                                  offset: const Offset(0, 12),
+                                  color: Colors.black.withValues(alpha: 0.25),
+                                  blurRadius: 14,
+                                  offset: const Offset(0, 8),
                                 ),
                               ],
                             ),

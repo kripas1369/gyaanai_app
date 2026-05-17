@@ -37,7 +37,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen>
 
     _logoCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 800));
     _formCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
-    _particleCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 10))..repeat();
+    // 24 s loop: same alive feel without continuous 60 fps repaint on low-end devices.
+    _particleCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 24))..repeat();
 
     _logoScale = Tween<double>(begin: 0.4, end: 1.0).animate(
       CurvedAnimation(parent: _logoCtrl, curve: Curves.elasticOut),
@@ -161,9 +162,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen>
                                   ),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: const Color(0xFF43A047).withValues(alpha: 0.5),
-                                      blurRadius: 32,
-                                      spreadRadius: 4,
+                                      color: const Color(0xFF43A047).withValues(alpha: 0.4),
+                                      blurRadius: 18,
+                                      spreadRadius: 2,
                                     ),
                                   ],
                                 ),
@@ -221,9 +222,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen>
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: Color(0x18000000),
-                              blurRadius: 30,
-                              offset: Offset(0, -6),
+                              color: Color(0x14000000),
+                              blurRadius: 18,
+                              offset: Offset(0, -4),
                             ),
                           ],
                         ),
@@ -410,7 +411,7 @@ class _SectionLabel extends StatelessWidget {
           child: Text(
             subtitle,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w600,
               color: subtitle == 'Required'
                   ? const Color(0xFFC62828)

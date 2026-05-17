@@ -17,6 +17,17 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // GyaanAi uses LiteRT-LM (.litertlm) only — not plugin RAG / vision / MediaPipe GenAI JNI.
+            excludes += setOf(
+                "**/libgecko_embedding_model_jni.so",
+                "**/libgemma_embedding_model_jni.so",
+                "**/libmediapipe_tasks_vision_jni.so",
+                "**/libmediapipe_tasks_vision_image_generator_jni.so",
+                "**/libimagegenerator_gpu.so",
+                "**/libtext_chunker_jni.so",
+                "**/libsqlite_vector_store_jni.so",
+                "**/libllm_inference_engine_jni.so",
+            )
         }
     }
 
@@ -38,6 +49,10 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Real devices + ARM64 emulators only; drops ~70MB of x86/x86_64 + armeabi-v7a natives.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -45,9 +60,11 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
             // Use custom rules to prevent R8 from failing on missing MediaPipe proto classes.
             proguardFiles(
-                getDefaultProguardFile("proguard-android.txt"),
+                getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
